@@ -60,7 +60,7 @@ cargo run -p mini-llm-cli -- train 200 --bpe --vocab 300 --corpus examples/corpu
 cargo run -p mini-llm-cli -- train 200 --resume   # continue from the saved step
 cargo run -p mini-llm-cli -- eval        # validation loss of the saved checkpoint
 cargo run -p mini-llm-cli -- generate "The little language model learns " 14 0.3
-cargo run -p mini-llm-cli -- generate "The " 20 0.8 --top-k 20 --top-p 0.9
+cargo run -p mini-llm-cli -- generate "The " 20 0.8 --top-k 20 --top-p 0.9 --repetition-penalty 1.2
 cargo run -p mini-llm-cli -- sft         # supervised fine-tuning with prompt masking
 cargo run -p mini-llm-cli -- sft 200 --jsonl examples/instructions.jsonl
 cargo run -p mini-llm-cli -- lora        # adapt a frozen classifier with low-rank adapters
@@ -125,7 +125,8 @@ curl -s http://127.0.0.1:8080/metrics
 `export-safetensors --output PATH` writes weights-only SafeTensors with Hugging Face-style
 names (`model.embed_tokens.weight`, `model.layers.0.self_attn.q_proj.weight`, ...)
 and records `format`, `parameter_count`, `vocab_size`, `num_layers`,
-`hidden_size` and `max_seq_len` in the file metadata. It also writes two
+`hidden_size` and `max_seq_len` in the file metadata. Pass `--f16` to store F16
+weights (about half the file; imports convert back to f32). It also writes two
 sidecars next to the weights. Alternatively, `--bundle DIR` writes a
 self-contained directory with conventional names:
 
@@ -227,9 +228,10 @@ assert!(!y.requires_grad());
 The flag is thread-local, nestable and restored on drop; `TinyGpt::generate*`
 uses it internally, so sampling no longer allocates graph nodes.
 
-Known limitations: `f32` only, no higher-order gradients, and only `matmul` is
-parallel (element-wise ops stay on the calling thread). 
-o_grad::with_no_grad`
+Known limitations: `f32` only, no higher-order gradients, and only `matmul`
+(plus element-wise buffers of 256K+ values) is parallel. Smaller element-wise
+ops and softmax stay on the calling thread: `benches/kernels.rs` measures both,
+and at model sizes rayon scheduling cost more than the work. `no_grad::with_no_grad`
 provides a scoped inference mode, which generation uses internally.
 
 ## Neural network building blocks
@@ -353,8 +355,9 @@ output: The little language model learns one character
 
 Known limitations: MoE dispatch is sparse (only experts with assigned rows run;
 `forward_dense` keeps a dense reference for parity tests) and RoPE generation
-degrades past the trained context. Sampling supports
-temperature, top-k and top-p (`Sampling`, exposed as `generate --top-k/--top-p`).
+degrades past the trained context. Sampling supports temperature, top-k, top-p
+and repetition penalty (`Sampling`, exposed as
+`generate --top-k/--top-p/--repetition-penalty`).
 `generate_batch_cached` keeps one KV-cache row per sequence and updates them in
 a single batched step. With RoPE it accepts unequal prompt lengths by
 right-padding and masking the padding out of attention; learned position

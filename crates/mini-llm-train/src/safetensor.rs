@@ -108,6 +108,61 @@ pub fn save_safetensors(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(), T
         .map_err(|error| TrainError::SafeTensors(error.to_string()))
 }
 
+/// Like [`save_safetensors`] but stores F16 weights, roughly halving the file.
+///
+/// [`load_safetensors`] accepts both F32 and F16 views, so a round-trip converts
+/// back to the model's f32 compute format.
+pub fn save_safetensors_f16(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(), TrainError> {
+    let values: Vec<Tensor> = model
+        .parameters()
+        .iter()
+        .map(|parameter| parameter.value())
+        .collect();
+    let buffers: Vec<Vec<u8>> = values
+        .iter()
+        .map(|tensor| {
+            let mut bytes = Vec::with_capacity(tensor.data().len() * 2);
+            for value in tensor.data() {
+                bytes.extend_from_slice(&mini_llm_tensor::f32_to_f16(*value).to_le_bytes());
+            }
+            bytes
+        })
+        .collect();
+    let mut views = Vec::with_capacity(values.len());
+    for ((name, tensor), bytes) in model
+        .parameter_names()
+        .into_iter()
+        .zip(&values)
+        .zip(&buffers)
+    {
+        let view = TensorView::new(Dtype::F16, tensor.shape().to_vec(), bytes)
+            .map_err(|error| TrainError::SafeTensors(error.to_string()))?;
+        views.push((name, view));
+    }
+    let metadata = HashMap::from([
+        ("format".to_string(), FORMAT.to_string()),
+        ("dtype".to_string(), "f16".to_string()),
+        ("parameter_count".to_string(), values.len().to_string()),
+        (
+            "vocab_size".to_string(),
+            model.config().vocab_size.to_string(),
+        ),
+        (
+            "num_layers".to_string(),
+            model.config().num_layers.to_string(),
+        ),
+        (
+            "hidden_size".to_string(),
+            model.config().hidden_size.to_string(),
+        ),
+        (
+            "max_seq_len".to_string(),
+            model.config().max_seq_len.to_string(),
+        ),
+    ]);
+    serialize_to_file(views, Some(metadata), path.as_ref())
+        .map_err(|error| TrainError::SafeTensors(error.to_string()))
+}
 /// Writes the architecture sidecar (`config.json`-style) for the exported weights.
 ///
 /// This is intentionally a small, documented subset of the Hugging Face config
@@ -336,12 +391,6 @@ pub fn load_safetensors(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(), T
             .tensor(&name)
             .or_else(|_| tensors.tensor(&legacy))
             .map_err(|error| TrainError::SafeTensors(error.to_string()))?;
-        if view.dtype() != Dtype::F32 {
-            return Err(TrainError::SafeTensors(format!(
-                "{name} has dtype {:?}, expected F32",
-                view.dtype()
-            )));
-        }
         let expected = parameter.value().shape().to_vec();
         if view.shape() != expected {
             return Err(TrainError::ShapeMismatch {
@@ -349,18 +398,42 @@ pub fn load_safetensors(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(), T
                 actual: view.shape().to_vec(),
             });
         }
-        let mut data = Vec::with_capacity(view.data().len() / 4);
-        let mut chunks = view.data().chunks_exact(4);
-        for chunk in &mut chunks {
-            data.push(f32::from_le_bytes(
-                chunk.try_into().expect("four-byte chunk"),
-            ));
-        }
-        if !chunks.remainder().is_empty() {
-            return Err(TrainError::SafeTensors(format!(
-                "{name} has a non-F32 byte length"
-            )));
-        }
+        let data = match view.dtype() {
+            Dtype::F32 => {
+                let mut data = Vec::with_capacity(view.data().len() / 4);
+                let mut chunks = view.data().chunks_exact(4);
+                for chunk in &mut chunks {
+                    data.push(f32::from_le_bytes(
+                        chunk.try_into().expect("four-byte chunk"),
+                    ));
+                }
+                if !chunks.remainder().is_empty() {
+                    return Err(TrainError::SafeTensors(format!(
+                        "{name} has a non-F32 byte length"
+                    )));
+                }
+                data
+            }
+            Dtype::F16 => {
+                let mut data = Vec::with_capacity(view.data().len() / 2);
+                let mut chunks = view.data().chunks_exact(2);
+                for chunk in &mut chunks {
+                    let bits = u16::from_le_bytes(chunk.try_into().expect("two-byte chunk"));
+                    data.push(mini_llm_tensor::f16_to_f32(bits));
+                }
+                if !chunks.remainder().is_empty() {
+                    return Err(TrainError::SafeTensors(format!(
+                        "{name} has a non-F16 byte length"
+                    )));
+                }
+                data
+            }
+            other => {
+                return Err(TrainError::SafeTensors(format!(
+                    "{name} has dtype {other:?}, expected F32 or F16"
+                )));
+            }
+        };
         parameter.set_value(Tensor::new(data, view.shape().to_vec())?)?;
     }
     if tensors.len() != parameters.len() {

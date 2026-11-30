@@ -85,12 +85,5 @@ fn softmax_large(c: &mut Criterion) {
     });
 }
 
-criterion_group!(
-    kernels,
-    matmul,
-    softmax,
-    softmax_large,
-    elementwise,
-    affine
-);
+criterion_group!(kernels, matmul, softmax, softmax_large, elementwise, affine);
 criterion_main!(kernels);

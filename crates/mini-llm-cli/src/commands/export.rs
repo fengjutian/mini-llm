@@ -13,7 +13,12 @@ pub fn run(arguments: &[String]) {
             std::process::exit(1);
         }
     };
+    let half = arguments.iter().any(|argument| argument == "--f16");
     if let Some(bundle) = super::value(arguments, "--bundle").map(PathBuf::from) {
+        if half {
+            eprintln!("--f16 applies to flat safetensors output, not --bundle");
+            std::process::exit(2);
+        }
         if let Err(error) = mini_llm_train::save_hf_bundle(&bundle, &model, &tokenizer) {
             eprintln!("cannot write bundle {}: {error}", bundle.display());
             std::process::exit(1);
@@ -35,12 +40,13 @@ pub fn run(arguments: &[String]) {
     }
     let config_path = output.with_extension("config.json");
     let tokenizer_path = output.with_extension("tokenizer.json");
+    let weights = if half {
+        mini_llm_train::save_safetensors_f16(&output, &model)
+    } else {
+        mini_llm_train::save_safetensors(&output, &model)
+    };
     for (path, result, label) in [
-        (
-            &output,
-            mini_llm_train::save_safetensors(&output, &model),
-            "weights",
-        ),
+        (&output, weights, "weights"),
         (
             &config_path,
             mini_llm_train::save_config_json(&config_path, &model),

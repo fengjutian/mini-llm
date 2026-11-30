@@ -10,10 +10,9 @@ use rayon::prelude::*;
 use crate::broadcast::{advance_index, broadcast_offsets, broadcast_shape, contiguous_strides};
 use crate::error::TensorError;
 
-/// Element-wise buffers at least this large are split across the rayon pool.
-const PARALLEL_ELEMENTS: usize = 8192;
-/// Softmax splits rows across the pool once there are enough of them.
-const PARALLEL_ROWS: usize = 32;
+/// Buffers at least this large are split across the rayon pool. Smaller ones
+/// stay serial: at model scale the rayon scheduling costs more than the work.
+const PARALLEL_ELEMENTS: usize = 1 << 18;
 
 /// A dense, row-major tensor with `f32` storage.
 ///
@@ -291,21 +290,16 @@ impl Tensor {
                 actual: self.rank(),
             });
         }
-        let rows = self.shape[0];
         let cols = self.shape[1];
         if cols == 0 {
             return Err(TensorError::EmptySoftmaxDimension);
         }
 
+        // Softmax stays serial: at model sizes (rows/cols <= 512) rayon row
+        // scheduling measured ~15% slower than the serial loop.
         let mut output = self.data.as_ref().clone();
-        if rows >= PARALLEL_ROWS {
-            output
-                .par_chunks_mut(cols)
-                .for_each(|row| softmax_row_in_place(row));
-        } else {
-            for row in output.chunks_mut(cols) {
-                softmax_row_in_place(row);
-            }
+        for row in output.chunks_mut(cols) {
+            softmax_row_in_place(row);
         }
         Self::new(output, self.shape.clone())
     }

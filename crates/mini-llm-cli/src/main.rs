@@ -130,11 +130,12 @@ fn usage() {
     println!("                       --accum N --early-stop N --resume --corpus PATH[,PATH]");
     println!("                       `--corpus` accepts several paths or a directory");
     println!("  generate [prompt] [tokens] [temp] [--top-k N] [--top-p P] [--batch N]");
+    println!("                      [--repetition-penalty P] [--seed N] [--checkpoint PATH]");
     println!("                       [--seed N] [--checkpoint PATH]");
     println!("                       sample text from the saved checkpoint (KV cache)");
     println!("  moe                  mixture-of-experts routing demo");
     println!("  eval [batches]       validation loss (flags: --corpus PATH, --checkpoint PATH)");
-    println!("  export-safetensors   export checkpoint (--bundle DIR or --output PATH)");
+    println!("  export-safetensors   export checkpoint (--bundle DIR or --output PATH [--f16])");
     println!("  import-safetensors   import weights (--input PATH, --output PATH)");
     println!(
         "  sft [steps]          supervised fine-tuning (--bpe, --accum N, --early-stop N, --jsonl PATH)"

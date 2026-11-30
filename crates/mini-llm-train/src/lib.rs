@@ -53,7 +53,7 @@ pub use checkpoint::{
 pub use recipes::{dpo_loss, grpo_loss, sequence_log_prob};
 pub use safetensor::{
     load_hf_bundle, load_safetensors, save_config_json, save_hf_bundle, save_safetensors,
-    save_tokenizer_json,
+    save_safetensors_f16, save_tokenizer_json,
 };
 
 use std::error::Error;

@@ -1,7 +1,9 @@
 use mini_llm_data::{CharTokenizer, Tokenizer};
 use mini_llm_model::{ModelConfig, TinyGpt};
 use mini_llm_nn::Rng;
-use mini_llm_train::{load_hf_bundle, load_safetensors, save_hf_bundle, save_safetensors};
+use mini_llm_train::{
+    load_hf_bundle, load_safetensors, save_hf_bundle, save_safetensors, save_safetensors_f16,
+};
 use std::collections::HashSet;
 
 #[test]
@@ -99,4 +101,21 @@ fn hf_bundle_rejects_model_tokenizer_vocab_mismatch() {
     let temporary = tempfile::tempdir().unwrap();
     let error = save_hf_bundle(temporary.path(), &model, &tokenizer).unwrap_err();
     assert!(error.to_string().contains("does not match"), "{error}");
+}
+
+#[test]
+fn f16_safetensors_roundtrip_within_precision() {
+    let source = TinyGpt::new(ModelConfig::modern(32), &mut Rng::new(11)).unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("weights.safetensors");
+    save_safetensors_f16(&path, &source).unwrap();
+    let restored = TinyGpt::new(ModelConfig::modern(32), &mut Rng::new(12)).unwrap();
+    load_safetensors(&path, &restored).unwrap();
+    for (expected, actual) in source.parameters().iter().zip(restored.parameters()) {
+        assert_eq!(expected.value().shape(), actual.value().shape());
+        for (a, b) in expected.value().data().iter().zip(actual.value().data()) {
+            let tolerance = a.abs() * 1e-3 + 1e-6;
+            assert!((a - b).abs() <= tolerance, "f16 {a} vs {b}");
+        }
+    }
 }

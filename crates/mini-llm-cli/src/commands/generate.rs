@@ -64,7 +64,8 @@ pub fn run(arguments: &[String]) {
             repetition_penalty = value.parse().unwrap_or(repetition_penalty);
             index += 1;
         } else if argument == "--checkpoint" {
-            index += 2;        } else if argument.starts_with("--checkpoint=") {
+            index += 2;
+        } else if argument.starts_with("--checkpoint=") {
             index += 1;
         } else {
             positional.push(argument.clone());

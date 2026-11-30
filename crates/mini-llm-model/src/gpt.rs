@@ -824,3 +824,26 @@ fn sample(probabilities: &[f32], rng: &mut Rng) -> usize {
     }
     probabilities.len().saturating_sub(1)
 }
+
+#[cfg(test)]
+mod penalty_tests {
+    use super::*;
+
+    #[test]
+    fn repetition_penalty_discounts_repeated_tokens() {
+        let logits = TensorValue::constant(vec![1.0, 2.0, -1.0, 0.5], vec![1, 4]).unwrap();
+        let adjusted = penalize_repeats(&logits, &[1, 2], 4, 2.0);
+        let data = adjusted.data();
+        assert!((data[0] - 1.0).abs() < 1e-6);
+        assert!((data[1] - 1.0).abs() < 1e-6, "positive logit halved");
+        assert!((data[2] - -2.0).abs() < 1e-6, "negative logit doubled");
+        assert!((data[3] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn unit_penalty_is_a_no_op() {
+        let logits = TensorValue::constant(vec![1.0, 2.0], vec![1, 2]).unwrap();
+        let adjusted = penalize_repeats(&logits, &[0], 2, 1.0);
+        assert_eq!(adjusted.data(), logits.data());
+    }
+}
