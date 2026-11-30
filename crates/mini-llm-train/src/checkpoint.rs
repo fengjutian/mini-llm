@@ -76,6 +76,9 @@ fn write_checkpoint(
     state: Option<&TrainingState>,
     f16: bool,
 ) -> Result<(), TrainError> {
+    if model.all_parameters().len() != model.parameters().len() {
+        return Err(TrainError::LoraCheckpoint);
+    }
     if tokenizer.vocab_size() != model.config().vocab_size {
         return Err(TrainError::InvalidVocabulary);
     }

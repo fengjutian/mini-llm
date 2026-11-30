@@ -163,6 +163,81 @@ pub fn save_safetensors_f16(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(
     serialize_to_file(views, Some(metadata), path.as_ref())
         .map_err(|error| TrainError::SafeTensors(error.to_string()))
 }
+
+const LORA_FORMAT: &str = "mini-llm-lora-v1";
+
+/// Saves the LoRA adapters of a [`TinyGpt`] converted with `with_lora`.
+pub fn save_lora_adapters(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(), TrainError> {
+    let adapters = model.lora_adapters();
+    if adapters.is_empty() {
+        return Err(TrainError::Package(
+            "model has no LoRA adapters (call TinyGpt::with_lora first)".into(),
+        ));
+    }
+    let buffers: Vec<Vec<u8>> = adapters
+        .iter()
+        .map(|(_, value)| {
+            let tensor = value.value();
+            let mut bytes = Vec::with_capacity(tensor.data().len() * 4);
+            for entry in tensor.data() {
+                bytes.extend_from_slice(&entry.to_le_bytes());
+            }
+            bytes
+        })
+        .collect();
+    let mut views = Vec::with_capacity(adapters.len());
+    for ((name, value), bytes) in adapters.iter().zip(&buffers) {
+        let tensor = value.value();
+        let view = TensorView::new(Dtype::F32, tensor.shape().to_vec(), bytes)
+            .map_err(|error| TrainError::SafeTensors(error.to_string()))?;
+        views.push((name.clone(), view));
+    }
+    let metadata = HashMap::from([
+        ("format".to_string(), LORA_FORMAT.to_string()),
+        ("adapter_count".to_string(), adapters.len().to_string()),
+    ]);
+    serialize_to_file(views, Some(metadata), path.as_ref())
+        .map_err(|error| TrainError::SafeTensors(error.to_string()))
+}
+
+/// Loads LoRA adapters into a model converted with `with_lora`.
+pub fn load_lora_adapters(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(), TrainError> {
+    let adapters = model.lora_adapters();
+    if adapters.is_empty() {
+        return Err(TrainError::Package(
+            "model has no LoRA adapters (call TinyGpt::with_lora first)".into(),
+        ));
+    }
+    let bytes = fs::read(path.as_ref())?;
+    let tensors = SafeTensors::deserialize(&bytes)
+        .map_err(|error| TrainError::SafeTensors(error.to_string()))?;
+    for (name, value) in &adapters {
+        let view = tensors
+            .tensor(name)
+            .map_err(|error| TrainError::SafeTensors(error.to_string()))?;
+        if view.dtype() != Dtype::F32 {
+            return Err(TrainError::SafeTensors(format!(
+                "{name} has dtype {:?}, expected F32",
+                view.dtype()
+            )));
+        }
+        let expected = value.value().shape().to_vec();
+        if view.shape() != expected.as_slice() {
+            return Err(TrainError::ShapeMismatch {
+                expected,
+                actual: view.shape().to_vec(),
+            });
+        }
+        let mut data = Vec::with_capacity(view.data().len() / 4);
+        for chunk in view.data().chunks_exact(4) {
+            data.push(f32::from_le_bytes(
+                chunk.try_into().expect("four-byte chunk"),
+            ));
+        }
+        value.set_value(Tensor::new(data, view.shape().to_vec())?)?;
+    }
+    Ok(())
+}
 /// Writes the architecture sidecar (`config.json`-style) for the exported weights.
 ///
 /// This is intentionally a small, documented subset of the Hugging Face config

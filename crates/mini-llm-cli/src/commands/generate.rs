@@ -93,7 +93,7 @@ pub fn run(arguments: &[String]) {
     };
 
     let checkpoint = checkpoint_path(arguments);
-    let (model, tokenizer) = match load_checkpoint(&checkpoint) {
+    let (mut model, tokenizer) = match load_checkpoint(&checkpoint) {
         Ok(loaded) => loaded,
         Err(err) => {
             eprintln!("cannot load {checkpoint}: {err}");
@@ -101,6 +101,27 @@ pub fn run(arguments: &[String]) {
             std::process::exit(1);
         }
     };
+    if let Some(path) = super::value(arguments, "--lora") {
+        let rank = super::value(arguments, "--lora-rank")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(8usize)
+            .max(1);
+        let alpha = super::value(arguments, "--lora-alpha")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(rank as f32);
+        let mut lora_rng = Rng::new(seed);
+        model = match model.with_lora(rank, alpha, &mut lora_rng) {
+            Ok(model) => model,
+            Err(error) => {
+                eprintln!("cannot add LoRA adapters: {error}");
+                std::process::exit(1);
+            }
+        };
+        if let Err(error) = mini_llm_train::load_lora_adapters(&path, &model) {
+            eprintln!("cannot load LoRA adapters {path}: {error}");
+            std::process::exit(1);
+        }
+    }
 
     // Drop characters the checkpoint never saw instead of failing outright.
     // BPE covers every byte, so it needs no filtering.

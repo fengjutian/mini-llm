@@ -137,6 +137,12 @@ impl TinyGpt {
     }
 
     pub fn parameters(&self) -> Vec<TensorValue> {
+        // A LoRA-adapted model exposes only the adapters as trainable; the base
+        // weights are still reachable through [`Self::all_parameters`].
+        let adapters = self.lora_adapters();
+        if !adapters.is_empty() {
+            return adapters.into_iter().map(|(_, value)| value).collect();
+        }
         let mut parameters = self.token_embedding.parameters();
         if let Some(position_embedding) = &self.position_embedding {
             parameters.extend(position_embedding.parameters());
@@ -147,6 +153,53 @@ impl TinyGpt {
         parameters.extend(self.final_norm.parameters());
         parameters.extend(self.lm_head.parameters());
         parameters
+    }
+
+    /// Every tensor, base weights included. Equals [`Self::parameters`] unless
+    /// the model was converted with [`Self::with_lora`].
+    pub fn all_parameters(&self) -> Vec<TensorValue> {
+        let mut parameters = self.token_embedding.parameters();
+        if let Some(position_embedding) = &self.position_embedding {
+            parameters.extend(position_embedding.parameters());
+        }
+        for block in &self.blocks {
+            parameters.extend(block.all_parameters());
+        }
+        parameters.extend(self.final_norm.parameters());
+        parameters.extend(self.lm_head.parameters());
+        parameters
+    }
+
+    /// Freezes the model and adds LoRA adapters to every attention Q/V projection.
+    ///
+    /// Only the adapters are returned by [`Self::parameters`] afterwards, so a
+    /// trainer optimizes them while the base weights stay fixed.
+    pub fn with_lora(mut self, rank: usize, alpha: f32, rng: &mut Rng) -> Result<Self, ModelError> {
+        let mut blocks = Vec::with_capacity(self.blocks.len());
+        for block in self.blocks.drain(..) {
+            blocks.push(block.with_lora(rank, alpha, rng)?);
+        }
+        self.blocks = blocks;
+        Ok(self)
+    }
+
+    /// Folds every LoRA adapter into the base weights (removes the adapters).
+    pub fn merged(mut self) -> Result<Self, ModelError> {
+        let mut blocks = Vec::with_capacity(self.blocks.len());
+        for block in self.blocks.drain(..) {
+            blocks.push(block.merged()?);
+        }
+        self.blocks = blocks;
+        Ok(self)
+    }
+
+    /// Named adapter tensors; empty when the model has no LoRA adaptation.
+    pub fn lora_adapters(&self) -> Vec<(String, TensorValue)> {
+        let mut adapters = Vec::new();
+        for (index, block) in self.blocks.iter().enumerate() {
+            adapters.extend(block.lora_adapters(index));
+        }
+        adapters
     }
 
     /// Stable Hugging Face-style names aligned with [`TinyGpt::parameters`].

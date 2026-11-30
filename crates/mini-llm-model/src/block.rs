@@ -1,7 +1,7 @@
 //! A pre-norm Transformer decoder block with a selectable feed-forward network.
 
 use mini_llm_autograd::TensorValue;
-use mini_llm_nn::{Dropout, Linear, Module, Moe, Relu, Rng, SwiGlu};
+use mini_llm_nn::{Dropout, Linear, Module, Moe, Projection, Relu, Rng, SwiGlu};
 use mini_llm_tensor::Tensor;
 
 use crate::attention::{AttentionCache, CausalSelfAttention};
@@ -10,8 +10,8 @@ use crate::{FeedForwardKind, ModelConfig, ModelError};
 
 /// `Linear(hidden, 4*hidden) -> ReLU -> Linear(4*hidden, hidden)`.
 pub struct Mlp {
-    expand: Linear,
-    contract: Linear,
+    expand: Projection,
+    contract: Projection,
 }
 
 impl Mlp {
@@ -19,8 +19,8 @@ impl Mlp {
         let hidden = config.hidden_size;
         let inner = hidden * 4;
         Ok(Self {
-            expand: Linear::new(hidden, inner, rng)?,
-            contract: Linear::new(inner, hidden, rng)?,
+            expand: Projection::dense(Linear::new(hidden, inner, rng)?),
+            contract: Projection::dense(Linear::new(inner, hidden, rng)?),
         })
     }
 
@@ -30,12 +30,81 @@ impl Mlp {
     }
 
     pub fn parameters(&self) -> Vec<TensorValue> {
-        let mut parameters = self.expand.parameters();
-        parameters.extend(self.contract.parameters());
+        let mut parameters = self.expand.trainable();
+        parameters.extend(self.contract.trainable());
         parameters
     }
 }
 
+impl Mlp {
+    /// Freezes both projections and adds LoRA adapters.
+    pub fn with_lora(self, rank: usize, alpha: f32, rng: &mut Rng) -> Result<Self, ModelError> {
+        Ok(Self {
+            expand: self.expand.with_lora(rank, alpha, rng)?,
+            contract: self.contract.with_lora(rank, alpha, rng)?,
+        })
+    }
+
+    /// Every tensor, base weights included.
+    pub fn all_parameters(&self) -> Vec<TensorValue> {
+        let mut parameters = self.expand.all();
+        parameters.extend(self.contract.all());
+        parameters
+    }
+
+    /// Folds LoRA adapters into the base weights.
+    pub fn merged(self) -> Result<Self, ModelError> {
+        Ok(Self {
+            expand: self.expand.merged()?,
+            contract: self.contract.merged()?,
+        })
+    }
+
+    /// Named LoRA adapters for `prefix`.
+    pub fn lora_adapters(&self, prefix: &str) -> Vec<(String, TensorValue)> {
+        let mut adapters = self.expand.adapters(&format!("{prefix}.up_proj"));
+        adapters.extend(self.contract.adapters(&format!("{prefix}.down_proj")));
+        adapters
+    }
+}
+
+impl FeedForward {
+    /// Adds LoRA adapters to dense and gated FFNs; MoE experts stay dense.
+    pub fn with_lora(self, rank: usize, alpha: f32, rng: &mut Rng) -> Result<Self, ModelError> {
+        Ok(match self {
+            Self::Dense(layer) => Self::Dense(layer.with_lora(rank, alpha, rng)?),
+            Self::Gated(layer) => Self::Gated(layer.with_lora(rank, alpha, rng)?),
+            Self::Mixture(layer) => Self::Mixture(layer),
+        })
+    }
+
+    /// Every tensor, base weights included.
+    pub fn all_parameters(&self) -> Vec<TensorValue> {
+        match self {
+            Self::Dense(layer) => layer.all_parameters(),
+            Self::Gated(layer) => layer.all_parameters(),
+            Self::Mixture(layer) => layer.parameters(),
+        }
+    }
+
+    /// Folds LoRA adapters into the base weights.
+    pub fn merged(self) -> Result<Self, ModelError> {
+        Ok(match self {
+            Self::Dense(layer) => Self::Dense(layer.merged()?),
+            Self::Gated(layer) => Self::Gated(layer.merged()?),
+            Self::Mixture(layer) => Self::Mixture(layer),
+        })
+    }
+
+    /// Named LoRA adapters for `prefix`.
+    pub fn lora_adapters(&self, prefix: &str) -> Vec<(String, TensorValue)> {
+        match self {
+            Self::Dense(layer) => layer.lora_adapters(prefix),
+            Self::Gated(layer) => layer.lora_adapters(prefix),
+            Self::Mixture(_) => Vec::new(),
+        }
+    }
+}
 enum FeedForward {
     Dense(Mlp),
     Gated(SwiGlu),
@@ -184,6 +253,72 @@ impl TransformerBlock {
         parameters.extend(self.norm2.parameters());
         parameters.extend(self.feed_forward.parameters());
         parameters
+    }
+
+    /// Every tensor, base weights included (differs after [`Self::with_lora`]).
+    pub fn all_parameters(&self) -> Vec<TensorValue> {
+        let mut parameters = self.norm1.parameters();
+        parameters.extend(self.attention.all_parameters());
+        parameters.extend(self.norm2.parameters());
+        parameters.extend(self.feed_forward.all_parameters());
+        parameters
+    }
+
+    /// Freezes the attention projections and adds LoRA adapters to Q and V.
+    /// Also adapts the dense/gated FFN; MoE experts stay dense.
+    pub fn with_lora(self, rank: usize, alpha: f32, rng: &mut Rng) -> Result<Self, ModelError> {
+        let Self {
+            norm1,
+            attention,
+            norm2,
+            feed_forward,
+            dropout,
+            hidden_size,
+            num_heads,
+        } = self;
+        Ok(Self {
+            norm1,
+            attention: attention.with_lora(rank, alpha, rng)?,
+            norm2,
+            feed_forward: feed_forward.with_lora(rank, alpha, rng)?,
+            dropout,
+            hidden_size,
+            num_heads,
+        })
+    }
+
+    /// Folds LoRA adapters into the base attention weights.
+    pub fn merged(self) -> Result<Self, ModelError> {
+        let Self {
+            norm1,
+            attention,
+            norm2,
+            feed_forward,
+            dropout,
+            hidden_size,
+            num_heads,
+        } = self;
+        Ok(Self {
+            norm1,
+            attention: attention.merged()?,
+            norm2,
+            feed_forward: feed_forward.merged()?,
+            dropout,
+            hidden_size,
+            num_heads,
+        })
+    }
+
+    /// Named LoRA adapters for layer `index`.
+    pub fn lora_adapters(&self, index: usize) -> Vec<(String, TensorValue)> {
+        let mut adapters = self
+            .attention
+            .lora_adapters(&format!("model.layers.{index}"));
+        adapters.extend(
+            self.feed_forward
+                .lora_adapters(&format!("model.layers.{index}.mlp")),
+        );
+        adapters
     }
 
     pub fn hidden_size(&self) -> usize {

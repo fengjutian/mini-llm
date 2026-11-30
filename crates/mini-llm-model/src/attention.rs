@@ -5,7 +5,7 @@ use std::error::Error;
 use std::fmt::{Display, Formatter};
 
 use mini_llm_autograd::TensorValue;
-use mini_llm_nn::{Linear, Module, Rng};
+use mini_llm_nn::{Linear, Module, Projection, Rng};
 use mini_llm_tensor::{Tensor, TensorError};
 
 use crate::{ModelConfig, ModelError, PositionKind};
@@ -78,9 +78,9 @@ impl AttentionCache {
 /// `[batch * seq]`, and a block-diagonal causal mask prevents a token from
 /// attending to other samples or to future positions.
 pub struct CausalSelfAttention {
-    query: Linear,
+    query: Projection,
     key: Linear,
-    value: Linear,
+    value: Projection,
     output: Linear,
     num_heads: usize,
     num_kv_heads: usize,
@@ -94,9 +94,9 @@ impl CausalSelfAttention {
         let head_dim = hidden / config.num_heads;
         let kv_dim = config.num_kv_heads * head_dim;
         Ok(Self {
-            query: Linear::new(hidden, hidden, rng)?,
+            query: Projection::dense(Linear::new(hidden, hidden, rng)?),
             key: Linear::new(hidden, kv_dim, rng)?,
-            value: Linear::new(hidden, kv_dim, rng)?,
+            value: Projection::dense(Linear::new(hidden, kv_dim, rng)?),
             output: Linear::new(hidden, hidden, rng)?,
             num_heads: config.num_heads,
             num_kv_heads: config.num_kv_heads,
@@ -330,13 +330,79 @@ impl CausalSelfAttention {
         }
     }
 
+    /// Trainable tensors: full weights, or only adapters after [`Self::with_lora`].
     pub fn parameters(&self) -> Vec<TensorValue> {
         let mut parameters = Vec::new();
-        parameters.extend(self.query.parameters());
+        parameters.extend(self.query.trainable());
         parameters.extend(self.key.parameters());
-        parameters.extend(self.value.parameters());
+        parameters.extend(self.value.trainable());
         parameters.extend(self.output.parameters());
         parameters
+    }
+
+    /// Every tensor, base weights included.
+    pub fn all_parameters(&self) -> Vec<TensorValue> {
+        let mut parameters = Vec::new();
+        parameters.extend(self.query.all());
+        parameters.extend(self.key.parameters());
+        parameters.extend(self.value.all());
+        parameters.extend(self.output.parameters());
+        parameters
+    }
+
+    /// Freezes this attention layer and adds LoRA adapters to Q and V.
+    pub fn with_lora(self, rank: usize, alpha: f32, rng: &mut Rng) -> Result<Self, ModelError> {
+        let Self {
+            query,
+            key,
+            value,
+            output,
+            num_heads,
+            num_kv_heads,
+            head_dim,
+            use_rope,
+        } = self;
+        Ok(Self {
+            query: query.with_lora(rank, alpha, rng)?,
+            key,
+            value: value.with_lora(rank, alpha, rng)?,
+            output,
+            num_heads,
+            num_kv_heads,
+            head_dim,
+            use_rope,
+        })
+    }
+
+    /// Folds LoRA adapters into the base weights, returning a plain layer.
+    pub fn merged(self) -> Result<Self, ModelError> {
+        let Self {
+            query,
+            key,
+            value,
+            output,
+            num_heads,
+            num_kv_heads,
+            head_dim,
+            use_rope,
+        } = self;
+        Ok(Self {
+            query: query.merged()?,
+            key,
+            value: value.merged()?,
+            output,
+            num_heads,
+            num_kv_heads,
+            head_dim,
+            use_rope,
+        })
+    }
+
+    /// Named LoRA adapter tensors for `prefix` (for example `model.layers.0`).
+    pub fn lora_adapters(&self, prefix: &str) -> Vec<(String, TensorValue)> {
+        let mut adapters = self.query.adapters(&format!("{prefix}.q_proj"));
+        adapters.extend(self.value.adapters(&format!("{prefix}.v_proj")));
+        adapters
     }
 }
 

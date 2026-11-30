@@ -512,3 +512,51 @@ fn generation_disables_dropout() {
         .unwrap();
     assert_eq!(first, second, "generation must ignore dropout");
 }
+
+#[test]
+fn lora_freezes_base_and_preserves_initial_output() {
+    let mut rng = Rng::new(5);
+    let base = TinyGpt::new(ModelConfig::modern(32), &mut rng).unwrap();
+    let tokens = [1usize, 2, 3, 4];
+    let base_logits = base.forward(&tokens, 1).unwrap().value().data().to_vec();
+    let base_all = base.all_parameters().len();
+    let lora = base.with_lora(4, 8.0, &mut rng).unwrap();
+    let adapters = lora.lora_adapters();
+    assert_eq!(
+        adapters.len(),
+        20,
+        "2 layers x (q/v + gate/up/down) x (A, B)"
+    );
+    assert_eq!(lora.parameters().len(), adapters.len());
+    assert_eq!(lora.all_parameters().len(), base_all + adapters.len());
+    assert!(adapters.iter().all(|(name, _)| name.contains(".lora_")));
+    let lora_logits = lora.forward(&tokens, 1).unwrap().value().data().to_vec();
+    for (base, adapted) in base_logits.iter().zip(&lora_logits) {
+        assert!((base - adapted).abs() < 1e-5, "{base} vs {adapted}");
+    }
+}
+
+#[test]
+fn merged_lora_matches_adapted_output() {
+    use mini_llm_tensor::Tensor;
+
+    let mut rng = Rng::new(7);
+    let base = TinyGpt::new(ModelConfig::modern(16), &mut rng).unwrap();
+    let lora = base.with_lora(2, 4.0, &mut rng).unwrap();
+    for (index, (_, value)) in lora.lora_adapters().iter().enumerate() {
+        let shape = value.value().shape().to_vec();
+        let data: Vec<f32> = (0..value.value().data().len())
+            .map(|element| ((element + index * 7) as f32 * 0.013).sin() * 0.05)
+            .collect();
+        value.set_value(Tensor::new(data, shape).unwrap()).unwrap();
+    }
+    let tokens = [1usize, 2, 3, 4];
+    let adapted = lora.forward(&tokens, 1).unwrap().value().data().to_vec();
+    let merged = lora.merged().unwrap();
+    assert!(merged.lora_adapters().is_empty());
+    assert_eq!(merged.parameters().len(), merged.all_parameters().len());
+    let plain = merged.forward(&tokens, 1).unwrap().value().data().to_vec();
+    for (adapted, plain) in adapted.iter().zip(&plain) {
+        assert!((adapted - plain).abs() < 1e-4, "{adapted} vs {plain}");
+    }
+}

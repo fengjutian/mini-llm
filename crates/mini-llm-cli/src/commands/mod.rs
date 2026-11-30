@@ -11,6 +11,8 @@ pub mod generate;
 pub mod grpo;
 pub mod import;
 pub mod lora;
+pub mod lora_merge;
+pub mod lora_train;
 pub mod moe;
 pub mod regression;
 pub mod serve;

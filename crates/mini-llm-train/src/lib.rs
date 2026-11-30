@@ -52,8 +52,8 @@ pub use checkpoint::{
 };
 pub use recipes::{dpo_loss, grpo_loss, sequence_log_prob};
 pub use safetensor::{
-    load_hf_bundle, load_safetensors, save_config_json, save_hf_bundle, save_safetensors,
-    save_safetensors_f16, save_tokenizer_json,
+    load_hf_bundle, load_lora_adapters, load_safetensors, save_config_json, save_hf_bundle,
+    save_lora_adapters, save_safetensors, save_safetensors_f16, save_tokenizer_json,
 };
 
 use std::error::Error;
@@ -524,6 +524,8 @@ pub enum TrainError {
     },
     /// A checkpoint has no training state to resume from.
     MissingTrainingState,
+    /// A LoRA-adapted model has no native checkpoint form; save adapters instead.
+    LoraCheckpoint,
     /// Restored optimizer state does not match the parameter list.
     StateShape {
         index: usize,
@@ -554,6 +556,10 @@ impl Display for TrainError {
             ),
             Self::SafeTensors(message) => write!(f, "SafeTensors error: {message}"),
             Self::Package(message) => write!(f, "package error: {message}"),
+            Self::LoraCheckpoint => write!(
+                f,
+                "a LoRA-adapted model has no native checkpoint; save adapters instead"
+            ),
             Self::ShapeMismatch { expected, actual } => write!(
                 f,
                 "checkpoint parameter shape {:?} does not match model shape {:?}",

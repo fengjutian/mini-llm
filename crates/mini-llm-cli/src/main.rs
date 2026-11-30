@@ -6,8 +6,8 @@
 mod commands;
 
 use commands::{
-    autograd, basics, bench, classify, dpo, eval, export, generate, grpo, import, lora, moe,
-    regression, serve, sft, trace, train, watch, xor,
+    autograd, basics, bench, classify, dpo, eval, export, generate, grpo, import, lora, lora_merge,
+    lora_train, moe, regression, serve, sft, trace, train, watch, xor,
 };
 
 /// Which kernel backend the process should use.
@@ -105,6 +105,8 @@ fn dispatch(arguments: &[String]) {
         "watch-trace" => watch::run(rest),
         "serve" => serve::run(rest),
         "lora" => lora::run(),
+        "lora-train" => lora_train::run(rest),
+        "lora-merge" => lora_merge::run(rest),
         "help" | "--help" | "-h" => usage(),
         other => {
             eprintln!("Unknown command: {other}");
@@ -131,6 +133,7 @@ fn usage() {
     println!("                       `--corpus` accepts several paths or a directory");
     println!("  generate [prompt] [tokens] [temp] [--top-k N] [--top-p P] [--batch N]");
     println!("                      [--repetition-penalty P] [--seed N] [--checkpoint PATH]");
+    println!("                      [--lora PATH --lora-rank N --lora-alpha A]");
     println!("                       [--seed N] [--checkpoint PATH]");
     println!("                       sample text from the saved checkpoint (KV cache)");
     println!("  moe                  mixture-of-experts routing demo");
@@ -141,6 +144,8 @@ fn usage() {
         "  sft [steps]          supervised fine-tuning (--bpe, --accum N, --early-stop N, --jsonl PATH)"
     );
     println!("  lora                  fine-tune a frozen classifier with LoRA adapters");
+    println!("  lora-train [steps]    LoRA on Tiny GPT (--lora-rank/--lora-alpha/--output)");
+    println!("  lora-merge            fold adapters into a native checkpoint (--lora PATH)");
     println!("  dpo                   preference optimization on a toy policy");
     println!("  grpo                  group relative policy optimization on a bandit");
     println!("  trace                 emit training events + capture attention to traces/");

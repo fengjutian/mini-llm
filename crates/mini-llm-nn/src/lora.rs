@@ -50,6 +50,19 @@ impl LoraLinear {
         &self.base
     }
 
+    /// Folds `scale * A B` into the base weight and returns the plain layer.
+    pub fn into_merged_base(self) -> Result<Linear, NnError> {
+        let update = self.down.matmul(&self.up)?.scale(self.scale)?;
+        let merged = self.base.weight().add(&update)?;
+        self.base.weight().set_value(merged.value())?;
+        Ok(self.base)
+    }
+
+    /// The two adapter matrices (A then B).
+    pub fn adapter_tensors(&self) -> (TensorValue, TensorValue) {
+        (self.down.clone(), self.up.clone())
+    }
+
     pub fn rank(&self) -> usize {
         self.rank
     }
