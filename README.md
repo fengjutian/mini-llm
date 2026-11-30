@@ -425,18 +425,19 @@ cargo run -p mini-llm-cli -- lora-train 100 --corpus datasets/tinyshakespeare.tx
   --lora-rank 4 --lr 0.01 --output checkpoints/tiny-gpt.lora.safetensors
 
 # sample with the adapters applied; base weights stay in the checkpoint
+# (rank and scale are read from the adapter file)
 cargo run -p mini-llm-cli -- generate "The " 12 0.7 --seed 7 \
-  --lora checkpoints/tiny-gpt.lora.safetensors --lora-rank 4
+  --lora checkpoints/tiny-gpt.lora.safetensors
 
 # or fold the adapter into a single full-weight checkpoint
 cargo run -p mini-llm-cli -- lora-merge --lora checkpoints/tiny-gpt.lora.safetensors \
-  --lora-rank 4 --output checkpoints/tiny-gpt-merged.bin
+  --output checkpoints/tiny-gpt-merged.bin
 ```
 
-`TinyGpt::with_lora` wraps the attention Q/V projections and the dense/gated FFN
-projections (gate/up/down, or up/down for the ReLU MLP), so 10 adapters per layer
-in the default model; MoE experts stay dense. `parameters()` then returns only the
-adapters (the base stays frozen), and the adapters are written as a small
+`TinyGpt::with_lora` wraps the attention Q/V projections and the FFN projections
+(gate/up/down, up/down for the ReLU MLP, or each MoE expert), so 10 adapters per
+layer in the default model and 12 more per MoE layer. `parameters()` then returns
+only the adapters (the base stays frozen), and the adapters are written as a small
 SafeTensors file instead of the full checkpoint. `lora-merge` folds them back
 into a native checkpoint, and native checkpoints intentionally reject unmerged
 LoRA models so the two formats cannot be confused.

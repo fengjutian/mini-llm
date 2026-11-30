@@ -16,12 +16,15 @@ pub fn run(arguments: &[String]) {
         eprintln!("usage: lora-merge --lora PATH [--checkpoint BASE] [--output PATH]");
         std::process::exit(2);
     };
+    let metadata = mini_llm_train::read_lora_metadata(&lora).ok();
     let rank = value(arguments, "--lora-rank")
         .and_then(|entry| entry.parse().ok())
+        .or_else(|| metadata.map(|(rank, _)| rank))
         .unwrap_or(8usize)
         .max(1);
     let alpha = value(arguments, "--lora-alpha")
         .and_then(|entry| entry.parse().ok())
+        .or_else(|| metadata.map(|(_, scale)| scale * rank as f32))
         .unwrap_or(rank as f32);
     let output = value(arguments, "--output")
         .map(PathBuf::from)

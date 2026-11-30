@@ -53,6 +53,7 @@ fn lora_adapters_roundtrip_through_safetensors() {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("lora.safetensors");
     save_lora_adapters(&path, &source).unwrap();
+    assert_eq!(mini_llm_train::read_lora_metadata(&path).unwrap(), (2, 2.0));
 
     let target = TinyGpt::new(ModelConfig::modern(16), &mut rng)
         .unwrap()
@@ -79,6 +80,19 @@ fn native_checkpoint_rejects_lora_models() {
     );
     let temporary = tempfile::tempdir().unwrap();
     let error = mini_llm_train::save_checkpoint(temporary.path().join("x.bin"), &model, &tokenizer)
+        .unwrap_err();
+    assert!(error.to_string().contains("LoRA"), "{error}");
+}
+
+#[test]
+fn safetensors_export_rejects_lora_models() {
+    let mut rng = Rng::new(6);
+    let model = TinyGpt::new(ModelConfig::modern(16), &mut rng)
+        .unwrap()
+        .with_lora(2, 4.0, &mut rng)
+        .unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let error = mini_llm_train::save_safetensors(temporary.path().join("w.safetensors"), &model)
         .unwrap_err();
     assert!(error.to_string().contains("LoRA"), "{error}");
 }

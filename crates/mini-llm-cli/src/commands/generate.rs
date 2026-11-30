@@ -102,12 +102,15 @@ pub fn run(arguments: &[String]) {
         }
     };
     if let Some(path) = super::value(arguments, "--lora") {
+        let metadata = mini_llm_train::read_lora_metadata(&path).ok();
         let rank = super::value(arguments, "--lora-rank")
             .and_then(|value| value.parse().ok())
+            .or_else(|| metadata.map(|(rank, _)| rank))
             .unwrap_or(8usize)
             .max(1);
         let alpha = super::value(arguments, "--lora-alpha")
             .and_then(|value| value.parse().ok())
+            .or_else(|| metadata.map(|(_, scale)| scale * rank as f32))
             .unwrap_or(rank as f32);
         let mut lora_rng = Rng::new(seed);
         model = match model.with_lora(rank, alpha, &mut lora_rng) {

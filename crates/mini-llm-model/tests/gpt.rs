@@ -560,3 +560,24 @@ fn merged_lora_matches_adapted_output() {
         assert!((adapted - plain).abs() < 1e-4, "{adapted} vs {plain}");
     }
 }
+
+#[test]
+fn moe_experts_get_lora_adapters() {
+    let mut config = ModelConfig::modern(16);
+    config.num_experts = 2;
+    let mut rng = Rng::new(9);
+    let base = TinyGpt::new(config, &mut rng).unwrap();
+    let lora = base.with_lora(2, 4.0, &mut rng).unwrap();
+    let names: Vec<String> = lora
+        .lora_adapters()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert!(
+        names
+            .iter()
+            .any(|name| name.contains("experts.0.gate_proj.lora_A")),
+        "{names:?}"
+    );
+    assert_eq!(lora.parameters().len(), names.len());
+}

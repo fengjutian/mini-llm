@@ -58,6 +58,11 @@ enum BundleTokenizer {
 /// so the file is readable by external tooling; the order still matches
 /// [`TinyGpt::parameters`] and the count is recorded in the metadata.
 pub fn save_safetensors(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(), TrainError> {
+    if model.all_parameters().len() != model.parameters().len() {
+        return Err(TrainError::Package(
+            "LoRA-adapted model: export adapters with save_lora_adapters".into(),
+        ));
+    }
     let values: Vec<Tensor> = model
         .parameters()
         .iter()
@@ -113,6 +118,11 @@ pub fn save_safetensors(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(), T
 /// [`load_safetensors`] accepts both F32 and F16 views, so a round-trip converts
 /// back to the model's f32 compute format.
 pub fn save_safetensors_f16(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(), TrainError> {
+    if model.all_parameters().len() != model.parameters().len() {
+        return Err(TrainError::Package(
+            "LoRA-adapted model: export adapters with save_lora_adapters".into(),
+        ));
+    }
     let values: Vec<Tensor> = model
         .parameters()
         .iter()
@@ -192,12 +202,46 @@ pub fn save_lora_adapters(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(),
             .map_err(|error| TrainError::SafeTensors(error.to_string()))?;
         views.push((name.clone(), view));
     }
+    let (rank, scale) = model.lora_config().ok_or_else(|| {
+        TrainError::Package("model has no LoRA adapters (call TinyGpt::with_lora first)".into())
+    })?;
     let metadata = HashMap::from([
         ("format".to_string(), LORA_FORMAT.to_string()),
         ("adapter_count".to_string(), adapters.len().to_string()),
+        ("rank".to_string(), rank.to_string()),
+        ("scale".to_string(), scale.to_string()),
     ]);
     serialize_to_file(views, Some(metadata), path.as_ref())
         .map_err(|error| TrainError::SafeTensors(error.to_string()))
+}
+
+/// Reads the `(rank, scale)` metadata written by [`save_lora_adapters`].
+pub fn read_lora_metadata(path: impl AsRef<Path>) -> Result<(usize, f32), TrainError> {
+    let bytes = fs::read(path.as_ref())?;
+    if bytes.len() < 8 {
+        return Err(TrainError::SafeTensors("adapter file is too short".into()));
+    }
+    let header_len =
+        u64::from_le_bytes(bytes[..8].try_into().expect("eight header bytes")) as usize;
+    if bytes.len() < 8 + header_len {
+        return Err(TrainError::SafeTensors("truncated adapter header".into()));
+    }
+    let header: serde_json::Value = serde_json::from_slice(&bytes[8..8 + header_len])
+        .map_err(|error| TrainError::SafeTensors(error.to_string()))?;
+    let metadata = header
+        .get("__metadata__")
+        .ok_or_else(|| TrainError::SafeTensors("adapter file has no metadata".into()))?;
+    let rank = metadata
+        .get("rank")
+        .and_then(|value| value.as_str())
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| TrainError::SafeTensors("adapter metadata is missing rank".into()))?;
+    let scale = metadata
+        .get("scale")
+        .and_then(|value| value.as_str())
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| TrainError::SafeTensors("adapter metadata is missing scale".into()))?;
+    Ok((rank, scale))
 }
 
 /// Loads LoRA adapters into a model converted with `with_lora`.

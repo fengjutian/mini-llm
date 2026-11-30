@@ -88,6 +88,11 @@ impl SwiGlu {
         })
     }
 
+    /// `(rank, scale)` when the projections carry adapters.
+    pub fn lora_config(&self) -> Option<(usize, f32)> {
+        self.gate.lora_config()
+    }
+
     /// Named LoRA adapters for `prefix`.
     pub fn lora_adapters(&self, prefix: &str) -> Vec<(String, TensorValue)> {
         let mut adapters = self.gate.adapters(&format!("{prefix}.gate_proj"));

@@ -58,6 +58,14 @@ impl Projection {
         }
     }
 
+    /// `(rank, scale)` when this projection carries an adapter.
+    pub fn lora_config(&self) -> Option<(usize, f32)> {
+        match self {
+            Self::Dense(_) => None,
+            Self::Lora(layer) => Some((layer.rank(), layer.scale())),
+        }
+    }
+
     /// Named adapters for `prefix`; empty for a dense projection.
     pub fn adapters(&self, prefix: &str) -> Vec<(String, TensorValue)> {
         match self {

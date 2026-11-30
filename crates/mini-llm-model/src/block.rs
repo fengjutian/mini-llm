@@ -79,16 +79,16 @@ impl FeedForward {
         match self {
             Self::Dense(layer) => layer.lora_config(),
             Self::Gated(layer) => layer.lora_config(),
-            Self::Mixture(_) => None,
+            Self::Mixture(layer) => layer.lora_config(),
         }
     }
 
-    /// Adds LoRA adapters to dense and gated FFNs; MoE experts stay dense.
+    /// Adds LoRA adapters to dense, gated and MoE expert FFNs.
     pub fn with_lora(self, rank: usize, alpha: f32, rng: &mut Rng) -> Result<Self, ModelError> {
         Ok(match self {
             Self::Dense(layer) => Self::Dense(layer.with_lora(rank, alpha, rng)?),
             Self::Gated(layer) => Self::Gated(layer.with_lora(rank, alpha, rng)?),
-            Self::Mixture(layer) => Self::Mixture(layer),
+            Self::Mixture(layer) => Self::Mixture(layer.with_lora(rank, alpha, rng)?),
         })
     }
 
@@ -97,7 +97,7 @@ impl FeedForward {
         match self {
             Self::Dense(layer) => layer.all_parameters(),
             Self::Gated(layer) => layer.all_parameters(),
-            Self::Mixture(layer) => layer.parameters(),
+            Self::Mixture(layer) => layer.all_parameters(),
         }
     }
 
@@ -106,7 +106,7 @@ impl FeedForward {
         Ok(match self {
             Self::Dense(layer) => Self::Dense(layer.merged()?),
             Self::Gated(layer) => Self::Gated(layer.merged()?),
-            Self::Mixture(layer) => Self::Mixture(layer),
+            Self::Mixture(layer) => Self::Mixture(layer.merged()?),
         })
     }
 
@@ -115,7 +115,7 @@ impl FeedForward {
         match self {
             Self::Dense(layer) => layer.lora_adapters(prefix),
             Self::Gated(layer) => layer.lora_adapters(prefix),
-            Self::Mixture(_) => Vec::new(),
+            Self::Mixture(layer) => layer.lora_adapters(prefix),
         }
     }
 }
@@ -157,7 +157,7 @@ impl FeedForward {
         match self {
             Self::Dense(layer) => layer.parameters(),
             Self::Gated(layer) => layer.parameters(),
-            Self::Mixture(layer) => layer.parameters(),
+            Self::Mixture(layer) => layer.all_parameters(),
         }
     }
 }
@@ -303,7 +303,9 @@ impl TransformerBlock {
 
     /// (rank, scale) when the attention or FFN carries adapters.
     pub fn lora_config(&self) -> Option<(usize, f32)> {
-        self.attention.lora_config().or_else(|| self.feed_forward.lora_config())
+        self.attention
+            .lora_config()
+            .or_else(|| self.feed_forward.lora_config())
     }
 
     /// Folds LoRA adapters into the base attention weights.

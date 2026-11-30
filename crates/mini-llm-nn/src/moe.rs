@@ -115,6 +115,74 @@ impl Moe {
     }
 }
 
+impl Moe {
+    /// Freezes the experts and adds LoRA adapters to each; the router stays dense.
+    pub fn with_lora(self, rank: usize, alpha: f32, rng: &mut Rng) -> Result<Self, NnError> {
+        let Self {
+            router,
+            experts,
+            num_experts,
+            top_k,
+            hidden,
+        } = self;
+        let mut adapted = Vec::with_capacity(experts.len());
+        for expert in experts {
+            adapted.push(expert.with_lora(rank, alpha, rng)?);
+        }
+        Ok(Self {
+            router,
+            experts: adapted,
+            num_experts,
+            top_k,
+            hidden,
+        })
+    }
+
+    /// Every tensor, base weights included.
+    pub fn all_parameters(&self) -> Vec<TensorValue> {
+        let mut parameters = self.router.parameters();
+        for expert in &self.experts {
+            parameters.extend(expert.all_parameters());
+        }
+        parameters
+    }
+
+    /// Folds LoRA adapters into the expert weights.
+    pub fn merged(self) -> Result<Self, NnError> {
+        let Self {
+            router,
+            experts,
+            num_experts,
+            top_k,
+            hidden,
+        } = self;
+        let mut merged = Vec::with_capacity(experts.len());
+        for expert in experts {
+            merged.push(expert.merged()?);
+        }
+        Ok(Self {
+            router,
+            experts: merged,
+            num_experts,
+            top_k,
+            hidden,
+        })
+    }
+
+    /// `(rank, scale)` when the experts carry adapters.
+    pub fn lora_config(&self) -> Option<(usize, f32)> {
+        self.experts.first().and_then(|expert| expert.lora_config())
+    }
+
+    /// Named adapters for `prefix` (`...experts.N.{gate,up,down}_proj`).
+    pub fn lora_adapters(&self, prefix: &str) -> Vec<(String, TensorValue)> {
+        let mut adapters = Vec::new();
+        for (index, expert) in self.experts.iter().enumerate() {
+            adapters.extend(expert.lora_adapters(&format!("{prefix}.experts.{index}")));
+        }
+        adapters
+    }
+}
 impl Module for Moe {
     fn forward(&self, input: &TensorValue) -> Result<TensorValue, NnError> {
         let rows = expect_matrix(input, self.hidden)?;

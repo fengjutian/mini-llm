@@ -277,8 +277,8 @@ SFT 语料仅用于展示掩码机制。
   config/tokenizer sidecars, and a self-contained `--bundle DIR` directory that
   imports without a template checkpoint
 - [x] LoRA fine-tuning on Tiny GPT (`lora-train`, `generate --lora`):
-  frozen base (attention Q/V + dense/gated FFN), adapters in SafeTensors,
-  lora-merge folds them back into a
+  frozen base (attention Q/V + dense/gated/MoE-expert FFN), adapters in SafeTensors,
+  metadata records rank/scale, lora-merge folds them back into a
   native checkpoint, which rejects unmerged LoRA models
 - [x] Async `mini-llm-server` (axum/tokio): bounded queue, SSE tokens, `/metrics`
 
