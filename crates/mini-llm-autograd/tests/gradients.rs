@@ -355,3 +355,14 @@ fn fused_linear_matches_separate_forward_and_backward() {
     assert_close(&fused.2, &separate.2, "linear weight gradient");
     assert_close(&fused.3, &separate.3, "linear bias gradient");
 }
+
+#[test]
+fn masked_softmax_matches_finite_differences() {
+    let mask = TensorValue::constant(vec![0.0, -1e9, 0.0, 0.0, -1e9, 0.0], vec![2, 3]).unwrap();
+    let coefficients =
+        TensorValue::constant(vec![2.0, -1.0, 0.5, 1.5, 0.25, -0.75], vec![2, 3]).unwrap();
+    let weights = vec![0.4, -0.2, 0.1, 0.9, -0.7, 0.3];
+    check_gradient(&weights, &[2, 3], |scores| {
+        scores.masked_softmax_rows(&mask)?.mul(&coefficients)?.sum()
+    });
+}

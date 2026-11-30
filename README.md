@@ -274,7 +274,11 @@ initialization. Normalization, embedding lookups, SwiGLU shapes, MoE routing,
 optimizer updates and XOR convergence are covered in
 `crates/mini-llm-nn/tests/modules.rs`.
 
-Known limitations: no fused kernels.
+Known limitations: attention runs one head at a time. The per-head hot path is a
+single graph node (`fused_attention`: Q·Kᵀ, scale, mask, softmax, P·V) with an
+analytic backward, and the affine projection stays fused (`matmul_add_bias`),
+but there is no batched 3-D kernel and no flash-style online softmax, so the
+`[seq, seq]` score matrix is still materialized per head.
 
 ## Tiny GPT
 

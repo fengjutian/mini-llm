@@ -30,6 +30,7 @@ struct ModelShape {
     heads: usize,
     kv_heads: usize,
     block: usize,
+    experts: usize,
     seed: u64,
 }
 
@@ -234,6 +235,7 @@ fn parse_shape(arguments: &[String]) -> ModelShape {
         heads: parse_usize(arguments, "--heads").unwrap_or(4),
         kv_heads: parse_usize(arguments, "--kv-heads").unwrap_or(2),
         block: parse_usize(arguments, "--block").unwrap_or(48),
+        experts: parse_usize(arguments, "--experts").unwrap_or(1).max(1),
         seed: parse_u64(arguments, "--seed").unwrap_or(7),
     }
 }
@@ -272,6 +274,7 @@ fn build_model(vocab_size: usize, dropout: f32, shape: &ModelShape) -> TinyGpt {
     config.num_heads = shape.heads;
     config.num_kv_heads = shape.kv_heads;
     config.max_seq_len = shape.block;
+    config.num_experts = shape.experts;
     let mut rng = Rng::new(shape.seed);
     TinyGpt::new(config, &mut rng).unwrap_or_else(|error| {
         eprintln!("invalid model shape: {error}");

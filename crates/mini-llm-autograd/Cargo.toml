@@ -8,3 +8,10 @@ license.workspace = true
 [dependencies]
 mini-llm-tensor.workspace = true
 mini-llm-backend.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "attention"
+harness = false

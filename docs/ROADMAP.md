@@ -281,6 +281,8 @@ SFT 语料仅用于展示掩码机制。
   metadata records rank/scale, lora-merge folds them back into a
   native checkpoint; optional f16 adapters; both HTTP servers accept --lora;
   native checkpoints reject unmerged LoRA models
+- [x] Fused attention (`fused_attention`): Q·Kᵀ + scale + mask + softmax + P·V in
+  one graph node with analytic backward; `masked_softmax_rows` covers traced reads
 - [x] Async `mini-llm-server` (axum/tokio): bounded queue, SSE tokens, `/metrics`
 
 实现拆分：

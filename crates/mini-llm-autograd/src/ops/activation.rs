@@ -76,6 +76,37 @@ impl TensorValue {
         })
     }
 
+    /// Row-wise softmax of `self + mask`, fused into one graph node.
+    ///
+    /// Mathematically identical to `self.add(mask)?.softmax_rows()`, but the
+    /// additive mask is never materialized as its own node. Backward is the
+    /// usual softmax Jacobian, routed to both inputs (the mask gradient is only
+    /// used when the mask requires grad, which it normally does not).
+    pub fn masked_softmax_rows(&self, mask: &TensorValue) -> Result<TensorValue, AutogradError> {
+        let scores = self.value().add(&mask.value())?;
+        let value = crate::backend::current()
+            .softmax_rows(&scores)
+            .map_err(|error| AutogradError::Backend(error.to_string()))?;
+        let saved = value.clone();
+        let (left_shape, right_shape) = (self.shape(), mask.shape());
+        self.binary(mask, "masked_softmax_rows", value, move |g| {
+            let shape = saved.shape().to_vec();
+            let (rows, cols) = (shape[0], shape[1]);
+            let (soft, upstream) = (saved.data(), g.data());
+            let mut out = vec![0.0; soft.len()];
+            for row in 0..rows {
+                let start = row * cols;
+                let dot: f32 = (0..cols)
+                    .map(|col| upstream[start + col] * soft[start + col])
+                    .sum();
+                for col in 0..cols {
+                    out[start + col] = soft[start + col] * (upstream[start + col] - dot);
+                }
+            }
+            let grad = Tensor::new(out, shape)?;
+            Ok((grad.sum_to(&left_shape)?, grad.sum_to(&right_shape)?))
+        })
+    }
     /// Row-wise log-softmax of a rank-2 value.
     ///
     /// Forward: `x - logsumexp(x)`; backward: `G - softmax(x) * sum(G)`.

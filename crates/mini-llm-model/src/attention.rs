@@ -186,13 +186,14 @@ impl CausalSelfAttention {
             let k = key.slice_cols(kv_head * self.head_dim, self.head_dim)?;
             let v = value.slice_cols(kv_head * self.head_dim, self.head_dim)?;
 
-            let scores = q.matmul(&k.transpose()?)?.scale(scale)?;
-            let masked = scores.add(mask)?;
-            let weights = masked.softmax_rows()?;
+            let attended = q.fused_attention(&k, &v, mask, scale)?;
             if let Some(capture) = capture.as_deref_mut() {
+                let weights = q
+                    .matmul(&k.transpose()?)?
+                    .scale(scale)?
+                    .masked_softmax_rows(mask)?;
                 capture.push(weights.value());
             }
-            let attended = weights.matmul(&v)?;
 
             let out_weight = self
                 .output
