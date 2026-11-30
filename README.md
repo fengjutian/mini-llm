@@ -80,7 +80,7 @@ the KV cache. A full 800-step run takes roughly 20 seconds on a laptop CPU.
 `serve` is a dependency-free blocking HTTP server:
 
 ```bash
-cargo run -p mini-llm-cli -- serve --addr 127.0.0.1:8080
+cargo run -p mini-llm-cli -- serve --addr 127.0.0.1:8080 [--lora checkpoints/tiny-gpt.lora.safetensors]
 curl -s http://127.0.0.1:8080/health
 curl -s -X POST http://127.0.0.1:8080/generate \
   -H 'Content-Type: application/json' \

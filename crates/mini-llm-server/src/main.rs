@@ -113,11 +113,11 @@ fn default_seed() -> u64 {
 
 #[tokio::main]
 async fn main() {
-    let (address, checkpoint, queue) = arguments();
+    let (address, checkpoint, queue, lora) = arguments();
     let ready = Arc::new(AtomicBool::new(false));
     let metrics = Arc::new(Metrics::new());
     let (jobs, receiver) = mpsc::channel(queue);
-    start_model_worker(checkpoint, receiver, ready.clone(), metrics.clone());
+    start_model_worker(checkpoint, lora, receiver, ready.clone(), metrics.clone());
 
     let state = AppState {
         jobs,
@@ -185,6 +185,7 @@ async fn generate(
 
 fn start_model_worker(
     checkpoint: PathBuf,
+    lora: Option<PathBuf>,
     mut jobs: mpsc::Receiver<Job>,
     ready: Arc<AtomicBool>,
     metrics: Arc<Metrics>,
@@ -192,13 +193,35 @@ fn start_model_worker(
     std::thread::Builder::new()
         .name("mini-llm-model".into())
         .spawn(move || {
-            let (model, tokenizer) = match mini_llm_train::load_checkpoint(&checkpoint) {
+            let (mut model, tokenizer) = match mini_llm_train::load_checkpoint(&checkpoint) {
                 Ok(loaded) => loaded,
                 Err(error) => {
                     eprintln!("cannot load {}: {error}", checkpoint.display());
                     return;
                 }
             };
+            if let Some(path) = &lora {
+                let (rank, scale) = match mini_llm_train::read_lora_metadata(path) {
+                    Ok(values) => values,
+                    Err(error) => {
+                        eprintln!("cannot read LoRA metadata {}: {error}", path.display());
+                        return;
+                    }
+                };
+                let mut rng = Rng::new(7);
+                model = match model.with_lora(rank, scale * rank as f32, &mut rng) {
+                    Ok(model) => model,
+                    Err(error) => {
+                        eprintln!("cannot add LoRA adapters: {error}");
+                        return;
+                    }
+                };
+                if let Err(error) = mini_llm_train::load_lora_adapters(path, &model) {
+                    eprintln!("cannot load LoRA adapters {}: {error}", path.display());
+                    return;
+                }
+                println!("LoRA adapters: {} (rank {rank})", path.display());
+            }
             ready.store(true, Ordering::Release);
             while let Some(job) = jobs.blocking_recv() {
                 let encoded = match tokenizer.encode(&job.request.prompt) {
@@ -254,10 +277,11 @@ async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-fn arguments() -> (SocketAddr, PathBuf, usize) {
+fn arguments() -> (SocketAddr, PathBuf, usize, Option<PathBuf>) {
     let mut address = "127.0.0.1:8080".parse().unwrap();
     let mut checkpoint = PathBuf::from("checkpoints/tiny-gpt.bin");
     let mut queue = DEFAULT_QUEUE;
+    let mut lora = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut index = 0;
     while index < args.len() {
@@ -270,6 +294,7 @@ fn arguments() -> (SocketAddr, PathBuf, usize) {
                     .expect("valid address")
             }
             "--checkpoint" => checkpoint = args.get(index + 1).expect("--checkpoint value").into(),
+            "--lora" => lora = Some(args.get(index + 1).expect("--lora value").into()),
             "--queue" => {
                 queue = args
                     .get(index + 1)
@@ -282,7 +307,7 @@ fn arguments() -> (SocketAddr, PathBuf, usize) {
         }
         index += 2;
     }
-    (address, checkpoint, queue)
+    (address, checkpoint, queue, lora)
 }
 
 #[cfg(test)]

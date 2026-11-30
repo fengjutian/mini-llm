@@ -215,6 +215,44 @@ pub fn save_lora_adapters(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(),
         .map_err(|error| TrainError::SafeTensors(error.to_string()))
 }
 
+/// Like [`save_lora_adapters`] but stores F16 adapters (half the bytes).
+pub fn save_lora_adapters_f16(
+    path: impl AsRef<Path>,
+    model: &TinyGpt,
+) -> Result<(), TrainError> {
+    let adapters = model.lora_adapters();
+    let (rank, scale) = model.lora_config().ok_or_else(|| {
+        TrainError::Package("model has no LoRA adapters (call TinyGpt::with_lora first)".into())
+    })?;
+    let buffers: Vec<Vec<u8>> = adapters
+        .iter()
+        .map(|(_, value)| {
+            let tensor = value.value();
+            let mut bytes = Vec::with_capacity(tensor.data().len() * 2);
+            for entry in tensor.data() {
+                bytes.extend_from_slice(&mini_llm_tensor::f32_to_f16(*entry).to_le_bytes());
+            }
+            bytes
+        })
+        .collect();
+    let mut views = Vec::with_capacity(adapters.len());
+    for ((name, value), bytes) in adapters.iter().zip(&buffers) {
+        let tensor = value.value();
+        let view = TensorView::new(Dtype::F16, tensor.shape().to_vec(), bytes)
+            .map_err(|error| TrainError::SafeTensors(error.to_string()))?;
+        views.push((name.clone(), view));
+    }
+    let metadata = HashMap::from([
+        ("format".to_string(), LORA_FORMAT.to_string()),
+        ("dtype".to_string(), "f16".to_string()),
+        ("adapter_count".to_string(), adapters.len().to_string()),
+        ("rank".to_string(), rank.to_string()),
+        ("scale".to_string(), scale.to_string()),
+    ]);
+    serialize_to_file(views, Some(metadata), path.as_ref())
+        .map_err(|error| TrainError::SafeTensors(error.to_string()))
+}
+
 /// Reads the `(rank, scale)` metadata written by [`save_lora_adapters`].
 pub fn read_lora_metadata(path: impl AsRef<Path>) -> Result<(usize, f32), TrainError> {
     let bytes = fs::read(path.as_ref())?;
@@ -259,12 +297,6 @@ pub fn load_lora_adapters(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(),
         let view = tensors
             .tensor(name)
             .map_err(|error| TrainError::SafeTensors(error.to_string()))?;
-        if view.dtype() != Dtype::F32 {
-            return Err(TrainError::SafeTensors(format!(
-                "{name} has dtype {:?}, expected F32",
-                view.dtype()
-            )));
-        }
         let expected = value.value().shape().to_vec();
         if view.shape() != expected.as_slice() {
             return Err(TrainError::ShapeMismatch {
@@ -272,12 +304,30 @@ pub fn load_lora_adapters(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(),
                 actual: view.shape().to_vec(),
             });
         }
-        let mut data = Vec::with_capacity(view.data().len() / 4);
-        for chunk in view.data().chunks_exact(4) {
-            data.push(f32::from_le_bytes(
-                chunk.try_into().expect("four-byte chunk"),
-            ));
-        }
+        let data = match view.dtype() {
+            Dtype::F32 => {
+                let mut data = Vec::with_capacity(view.data().len() / 4);
+                for chunk in view.data().chunks_exact(4) {
+                    data.push(f32::from_le_bytes(
+                        chunk.try_into().expect("four-byte chunk"),
+                    ));
+                }
+                data
+            }
+            Dtype::F16 => {
+                let mut data = Vec::with_capacity(view.data().len() / 2);
+                for chunk in view.data().chunks_exact(2) {
+                    let bits = u16::from_le_bytes(chunk.try_into().expect("two-byte chunk"));
+                    data.push(mini_llm_tensor::f16_to_f32(bits));
+                }
+                data
+            }
+            other => {
+                return Err(TrainError::SafeTensors(format!(
+                    "{name} has dtype {other:?}, expected F32 or F16"
+                )));
+            }
+        };
         value.set_value(Tensor::new(data, view.shape().to_vec())?)?;
     }
     Ok(())

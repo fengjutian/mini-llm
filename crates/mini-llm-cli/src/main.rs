@@ -144,14 +144,14 @@ fn usage() {
         "  sft [steps]          supervised fine-tuning (--bpe, --accum N, --early-stop N, --jsonl PATH)"
     );
     println!("  lora                  fine-tune a frozen classifier with LoRA adapters");
-    println!("  lora-train [steps]    LoRA on Tiny GPT (--lora-rank/--lora-alpha/--output)");
+    println!("  lora-train [steps]    LoRA on Tiny GPT (--lora-rank/--lora-alpha/--f16/--output)");
     println!("  lora-merge            fold adapters into a native checkpoint (--lora PATH)");
     println!("  dpo                   preference optimization on a toy policy");
     println!("  grpo                  group relative policy optimization on a bandit");
     println!("  trace                 emit training events + capture attention to traces/");
     println!("  watch-trace [--addr H:P] [--file PATH]");
     println!("                       stream the newest trace as SSE (GET /trace)");
-    println!("  serve [--addr H:P]    HTTP inference server (GET /health, POST /generate)");
+    println!("  serve [--addr H:P]    HTTP inference server (--lora PATH optional)");
     println!("  --backend candle      run the same educational stack with Candle kernels");
     println!("  help                 show this message");
     println!();

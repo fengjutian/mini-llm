@@ -39,7 +39,7 @@ pub fn run(arguments: &[String]) {
     let address = super::value(arguments, "--addr").unwrap_or_else(|| "127.0.0.1:8080".into());
     let checkpoint = checkpoint_path(arguments);
 
-    let (model, tokenizer) = match load_checkpoint(&checkpoint) {
+    let (mut model, tokenizer) = match load_checkpoint(&checkpoint) {
         Ok(loaded) => loaded,
         Err(error) => {
             eprintln!("cannot load {checkpoint}: {error}");
@@ -47,6 +47,28 @@ pub fn run(arguments: &[String]) {
             std::process::exit(1);
         }
     };
+    if let Some(path) = super::value(arguments, "--lora") {
+        let (rank, scale) = match mini_llm_train::read_lora_metadata(&path) {
+            Ok(values) => values,
+            Err(error) => {
+                eprintln!("cannot read LoRA metadata {path}: {error}");
+                std::process::exit(1);
+            }
+        };
+        let mut lora_rng = Rng::new(7);
+        model = match model.with_lora(rank, scale * rank as f32, &mut lora_rng) {
+            Ok(model) => model,
+            Err(error) => {
+                eprintln!("cannot add LoRA adapters: {error}");
+                std::process::exit(1);
+            }
+        };
+        if let Err(error) = mini_llm_train::load_lora_adapters(&path, &model) {
+            eprintln!("cannot load LoRA adapters {path}: {error}");
+            std::process::exit(1);
+        }
+        println!("LoRA adapters: {path} (rank {rank})");
+    }
 
     let listener = match TcpListener::bind(&address) {
         Ok(listener) => listener,

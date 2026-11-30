@@ -53,7 +53,7 @@ pub use checkpoint::{
 pub use recipes::{dpo_loss, grpo_loss, sequence_log_prob};
 pub use safetensor::{
     load_hf_bundle, load_lora_adapters, load_safetensors, read_lora_metadata, save_config_json,
-    save_hf_bundle, save_lora_adapters, save_safetensors, save_safetensors_f16,
+    save_hf_bundle, save_lora_adapters, save_lora_adapters_f16, save_safetensors, save_safetensors_f16,
     save_tokenizer_json,
 };
 

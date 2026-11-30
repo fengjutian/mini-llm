@@ -96,3 +96,35 @@ fn safetensors_export_rejects_lora_models() {
         .unwrap_err();
     assert!(error.to_string().contains("LoRA"), "{error}");
 }
+
+#[test]
+fn f16_adapters_roundtrip_within_precision() {
+    let mut rng = Rng::new(8);
+    let source = TinyGpt::new(ModelConfig::modern(16), &mut rng)
+        .unwrap()
+        .with_lora(2, 4.0, &mut rng)
+        .unwrap();
+    for (index, (_, value)) in source.lora_adapters().iter().enumerate() {
+        let shape = value.value().shape().to_vec();
+        let data: Vec<f32> = (0..value.value().data().len())
+            .map(|element| ((element + index * 3) as f32 * 0.017).sin() * 0.1)
+            .collect();
+        value
+            .set_value(mini_llm_tensor::Tensor::new(data, shape).unwrap())
+            .unwrap();
+    }
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("lora-f16.safetensors");
+    mini_llm_train::save_lora_adapters_f16(&path, &source).unwrap();
+    let target = TinyGpt::new(ModelConfig::modern(16), &mut rng)
+        .unwrap()
+        .with_lora(2, 4.0, &mut rng)
+        .unwrap();
+    load_lora_adapters(&path, &target).unwrap();
+    for ((_, expected), (_, actual)) in source.lora_adapters().iter().zip(target.lora_adapters()) {
+        for (expected, actual) in expected.value().data().iter().zip(actual.value().data()) {
+            let tolerance = expected.abs() * 1e-3 + 1e-5;
+            assert!((expected - actual).abs() <= tolerance, "f16 {expected} vs {actual}");
+        }
+    }
+}

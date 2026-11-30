@@ -6,7 +6,7 @@
 
 use mini_llm_data::TextDataset;
 use mini_llm_nn::Rng;
-use mini_llm_train::{save_lora_adapters, TrainConfig, Trainer};
+use mini_llm_train::{save_lora_adapters, save_lora_adapters_f16, TrainConfig, Trainer};
 
 use super::{checkpoint_path, corpus_text};
 
@@ -22,6 +22,7 @@ pub fn run(arguments: &[String]) {
     let block = parse_usize(arguments, "--block").unwrap_or(32).max(2);
     let batch = parse_usize(arguments, "--batch").unwrap_or(4).max(1);
     let seed = parse_usize(arguments, "--seed").unwrap_or(7) as u64;
+    let f16 = arguments.iter().any(|argument| argument == "--f16");
     let output = super::value(arguments, "--output")
         .unwrap_or_else(|| "checkpoints/tiny-gpt.lora.safetensors".into());
 
@@ -93,7 +94,12 @@ pub fn run(arguments: &[String]) {
             println!("  step {step:>4}  loss {last:.4}");
         }
     }
-    if let Err(error) = save_lora_adapters(&output, trainer.model()) {
+    let saved = if f16 {
+        save_lora_adapters_f16(&output, trainer.model())
+    } else {
+        save_lora_adapters(&output, trainer.model())
+    };
+    if let Err(error) = saved {
         eprintln!("cannot write {output}: {error}");
         std::process::exit(1);
     }
