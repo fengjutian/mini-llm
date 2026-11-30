@@ -60,11 +60,7 @@ fn attention_benchmarks(criterion: &mut Criterion) {
                     .unwrap()
                     .add(&mask)
                     .unwrap();
-                let attended = scores
-                    .softmax_rows()
-                    .unwrap()
-                    .matmul(&value)
-                    .unwrap();
+                let attended = scores.softmax_rows().unwrap().matmul(&value).unwrap();
                 let loss = attended.sum().unwrap();
                 loss.backward().unwrap();
                 black_box(loss.value());
