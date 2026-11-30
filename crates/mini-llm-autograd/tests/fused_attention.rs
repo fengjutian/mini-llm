@@ -65,3 +65,71 @@ fn fused_attention_matches_unfused_composition() {
     assert_close(&fused.dk, &unfused.dk, "dk");
     assert_close(&fused.dv, &unfused.dv, "dv");
 }
+
+#[test]
+fn fused_attention_has_fewer_graph_nodes() {
+    let q = TensorValue::param(
+        Tensor::from_2d(
+            4,
+            4,
+            vec![
+                0.1, -0.2, 0.3, 0.4, 0.2, 0.5, -0.1, 0.6, 0.3, 0.1, 0.7, -0.4, 0.2, 0.3, 0.4, 0.5,
+            ],
+        )
+        .unwrap(),
+    );
+    let k = TensorValue::param(
+        Tensor::from_2d(
+            4,
+            4,
+            vec![
+                0.2, 0.1, -0.3, 0.4, 0.5, -0.2, 0.1, 0.3, 0.6, 0.2, -0.4, 0.1, 0.3, 0.5, 0.2, -0.1,
+            ],
+        )
+        .unwrap(),
+    );
+    let v = TensorValue::param(
+        Tensor::from_2d(
+            4,
+            4,
+            vec![
+                0.3, -0.1, 0.2, 0.4, 0.1, 0.6, -0.2, 0.3, 0.5, 0.1, 0.4, -0.3, 0.2, 0.4, 0.1, 0.5,
+            ],
+        )
+        .unwrap(),
+    );
+    let mask = TensorValue::constant(
+        vec![
+            0.0, -1e9, -1e9, -1e9, 0.0, 0.0, -1e9, -1e9, 0.0, 0.0, 0.0, -1e9, 0.0, 0.0, 0.0, 0.0,
+        ],
+        vec![4, 4],
+    )
+    .unwrap();
+
+    let fused_nodes = q
+        .fused_attention(&k, &v, &mask, 0.5)
+        .unwrap()
+        .sum()
+        .unwrap()
+        .graph_summary()
+        .len();
+    let unfused_nodes = q
+        .matmul(&k.transpose().unwrap())
+        .unwrap()
+        .scale(0.5)
+        .unwrap()
+        .add(&mask)
+        .unwrap()
+        .softmax_rows()
+        .unwrap()
+        .matmul(&v)
+        .unwrap()
+        .sum()
+        .unwrap()
+        .graph_summary()
+        .len();
+    assert!(
+        fused_nodes < unfused_nodes,
+        "fused graph has {fused_nodes} nodes, unfused has {unfused_nodes}"
+    );
+}

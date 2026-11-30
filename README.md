@@ -281,11 +281,18 @@ but there is no batched 3-D kernel and no flash-style online softmax, so the
 `[seq, seq]` score matrix is still materialized per head.
 
 `cargo bench -p mini-llm-autograd --bench attention` compares the fused node with
-the unfused composition (forward + backward, seq 64, head dim 64). Across repeated
-runs on this machine the fused median was 296–399 µs and the unfused median
-387–424 µs, i.e. the fused path was never slower; the measured gap ranged from
-about 3% to 29%, so treat the exact speedup as machine-dependent rather than a
-fixed number.
+the unfused composition (forward + backward, head dim 64) at three sizes:
+
+| Benchmark | fused | unfused |
+| --- | --- | --- |
+| `seq64_dim64` | 348.6 µs | 375.7 µs |
+| `heads8_seq64` | 2.74 ms | 2.91 ms |
+| `seq256_dim64` | 3.6–5.4 ms | 3.4–13.6 ms |
+
+Small and multi-head shapes show a consistent ~6–7% gain. At `seq=256` the
+measurements were load-dependent and overlapped, so no reliable conclusion is
+claimed there; the structural win is deterministic (6 graph nodes instead of 11
+for the per-head attention subgraph).
 
 ## Tiny GPT
 

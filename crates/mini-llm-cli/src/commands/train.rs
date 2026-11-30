@@ -46,13 +46,15 @@ pub fn run(arguments: &[String]) {
         .first()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(DEFAULT_STEPS);
+    let output = super::value(arguments, "--output")
+        .unwrap_or_else(|| CHECKPOINT_PATH.to_string());
 
     let (text, corpus_label) = corpus_text(arguments);
 
     let resumed = if resume {
-        match load_training_checkpoint(CHECKPOINT_PATH) {
+        match load_training_checkpoint(&output) {
             Ok((model, tokenizer, state)) => {
-                println!("  resumed checkpoints/tiny-gpt.bin at step {}", state.step);
+                println!("  resumed {output} at step {}", state.step);
                 Some((model, tokenizer, state))
             }
             Err(error) => {
@@ -165,7 +167,7 @@ pub fn run(arguments: &[String]) {
                 best_validation = validation;
                 best_step = step;
                 save_state(
-                    CHECKPOINT_PATH,
+                    &output,
                     trainer.model(),
                     &tokenizer,
                     &trainer.state(),
@@ -196,7 +198,7 @@ pub fn run(arguments: &[String]) {
 
     print_sample(trainer.model(), &tokenizer, &text);
     if early_stop == 0 || validation < best_validation {
-        persist(trainer.model(), &tokenizer, &trainer.state(), f16);
+        persist(&output, trainer.model(), &tokenizer, &trainer.state(), f16);
     } else {
         println!();
         println!("best checkpoint kept: step {best_step}, validation {best_validation:.4}");
@@ -341,15 +343,18 @@ fn print_sample(model: &TinyGpt, tokenizer: &Tokenizer, text: &str) {
 }
 
 fn persist(
+    path: &str,
     model: &TinyGpt,
     tokenizer: &Tokenizer,
     state: &mini_llm_train::TrainingState,
     f16: bool,
 ) {
-    std::fs::create_dir_all("checkpoints").ok();
-    save_state(CHECKPOINT_PATH, model, tokenizer, state, f16);
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    save_state(path, model, tokenizer, state, f16);
     println!();
-    println!("checkpoint saved to {CHECKPOINT_PATH}");
+    println!("checkpoint saved to {path}");
 }
 
 /// Saves with f32 or f16 parameter storage.
