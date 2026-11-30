@@ -164,8 +164,12 @@ The training loop includes what a real run needs:
   batch (`batch_size × N`); a test checks that accumulating two identical batches
   matches a plain single-batch step.
 - **Model shape and seed flags** — `--hidden`, `--layers`, `--heads`,
-  `--kv-heads`, `--block` and `--seed` override the demo configuration; an
-  invalid shape exits with the configuration error instead of panicking.
+  `--kv-heads`, `--block`, `--experts` and `--seed` override the demo
+  configuration; an invalid shape exits with the configuration error instead of
+  panicking.
+- **Checkpoint location** — `--output PATH` writes (and `--resume` reads) that
+  file instead of `checkpoints/tiny-gpt.bin`, so experiments such as a
+  two-expert MoE run can sit next to the default checkpoint.
 - **Best checkpoint and early stopping** — validation loss is evaluated every
   50 steps; with `--early-stop N` the checkpoint is rewritten on every
   improvement and training stops after `N` evaluations without one, leaving the

@@ -129,7 +129,7 @@ fn usage() {
     println!("  classify             train a 2D two-blob classifier with softmax + cross-entropy");
     println!("  train [steps]        train Tiny GPT; model: --hidden N --layers N --heads N");
     println!("                       --kv-heads N --block N; training: --seed N --dropout P");
-    println!("                       --accum N --early-stop N --resume --corpus PATH[,PATH]");
+    println!("                       --accum N --early-stop N --resume --corpus PATH[,PATH] --output PATH");
     println!("                       `--corpus` accepts several paths or a directory");
     println!("  generate [prompt] [tokens] [temp] [--top-k N] [--top-p P] [--batch N]");
     println!("                      [--repetition-penalty P] [--seed N] [--checkpoint PATH]");

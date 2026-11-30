@@ -46,8 +46,7 @@ pub fn run(arguments: &[String]) {
         .first()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(DEFAULT_STEPS);
-    let output = super::value(arguments, "--output")
-        .unwrap_or_else(|| CHECKPOINT_PATH.to_string());
+    let output = super::value(arguments, "--output").unwrap_or_else(|| CHECKPOINT_PATH.to_string());
 
     let (text, corpus_label) = corpus_text(arguments);
 
@@ -166,13 +165,7 @@ pub fn run(arguments: &[String]) {
             if stopper.observe(validation) {
                 best_validation = validation;
                 best_step = step;
-                save_state(
-                    &output,
-                    trainer.model(),
-                    &tokenizer,
-                    &trainer.state(),
-                    f16,
-                );
+                save_state(&output, trainer.model(), &tokenizer, &trainer.state(), f16);
                 if early_stop > 0 {
                     println!("    new best validation loss; checkpoint updated");
                 }
