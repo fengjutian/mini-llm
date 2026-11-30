@@ -193,6 +193,11 @@ impl TinyGpt {
         Ok(self)
     }
 
+    /// (rank, scale) recorded by the first adapted block.
+    pub fn lora_config(&self) -> Option<(usize, f32)> {
+        self.blocks.iter().find_map(|block| block.lora_config())
+    }
+
     /// Named adapter tensors; empty when the model has no LoRA adaptation.
     pub fn lora_adapters(&self) -> Vec<(String, TensorValue)> {
         let mut adapters = Vec::new();

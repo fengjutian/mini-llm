@@ -37,6 +37,11 @@ impl Mlp {
 }
 
 impl Mlp {
+    /// (rank, scale) when the MLP carries adapters.
+    pub fn lora_config(&self) -> Option<(usize, f32)> {
+        self.expand.lora_config()
+    }
+
     /// Freezes both projections and adds LoRA adapters.
     pub fn with_lora(self, rank: usize, alpha: f32, rng: &mut Rng) -> Result<Self, ModelError> {
         Ok(Self {
@@ -69,6 +74,15 @@ impl Mlp {
 }
 
 impl FeedForward {
+    /// (rank, scale) when the FFN carries adapters.
+    pub fn lora_config(&self) -> Option<(usize, f32)> {
+        match self {
+            Self::Dense(layer) => layer.lora_config(),
+            Self::Gated(layer) => layer.lora_config(),
+            Self::Mixture(_) => None,
+        }
+    }
+
     /// Adds LoRA adapters to dense and gated FFNs; MoE experts stay dense.
     pub fn with_lora(self, rank: usize, alpha: f32, rng: &mut Rng) -> Result<Self, ModelError> {
         Ok(match self {
@@ -285,6 +299,11 @@ impl TransformerBlock {
             hidden_size,
             num_heads,
         })
+    }
+
+    /// (rank, scale) when the attention or FFN carries adapters.
+    pub fn lora_config(&self) -> Option<(usize, f32)> {
+        self.attention.lora_config().or_else(|| self.feed_forward.lora_config())
     }
 
     /// Folds LoRA adapters into the base attention weights.

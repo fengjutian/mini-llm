@@ -374,6 +374,11 @@ impl CausalSelfAttention {
         })
     }
 
+    /// (rank, scale) when Q/V carry adapters.
+    pub fn lora_config(&self) -> Option<(usize, f32)> {
+        self.query.lora_config()
+    }
+
     /// Folds LoRA adapters into the base weights, returning a plain layer.
     pub fn merged(self) -> Result<Self, ModelError> {
         let Self {
