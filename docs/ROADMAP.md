@@ -183,71 +183,15 @@ SFT 语料仅用于展示掩码机制。
   git 忽略时自动跳过，保留已提交的样例）。想看正在进行的 run，另起
   `watch-trace` 并点“连接实时”；静态快照与实时流是两条独立通路。
 
-设备抽象（Milestone 8）：
+设备抽象（Milestone 8，已删除）：
 
-- `DeviceTensor`：数据可驻留 `Cpu` 或 `Candle(Device)`，`to()` / `to_host()`
-  显式跨越边界，混合设备运算直接报错；
-- `DeviceLinear` / `DeviceMlp`：权重常驻设备，`forward` 与手写 `backward`
-  都在设备上执行，梯度与 host autograd 对照通过；
-- `DeviceValue`：设备 tape，`matmul/add/relu/mean/scale` 拓扑反向、梯度累加，
-  与 host autograd 逐梯度对照；
-- `DeviceLinear`/`DeviceMlp` 是手工反向版本，保留作为对照；
-- 设备训练循环：40 步 MLP 回归，参数常驻设备，逐步 loss 与最终参数和 host
-  autograd 一致；
-- `DeviceAdamW`：矩、偏差校正与解耦权重衰减都在设备上，8 步合成梯度与 host
-  参考公式逐参数一致；
-- 设备算子：`softmax_rows`、`layer_norm`、embedding `gather_rows`（含反向），
-  与 host autograd 在 `Cpu`/`Candle(Cpu)` 上一致；
-- 设备算子：`cross_entropy`（融合反向）与 `rope_rotate`（反向为负位置旋转），
-  与 host `TensorValue` 数值一致；
-- 设备 FFN 块训练：embedding → LayerNorm → SwiGLU → 残差 → head → CE，
-  60 步 loss 下降、参数全程驻留设备；
-- 融合注意力算子：GQA、因果掩码、前向 + 手工反向，有限差分校验；
-  Candle 存储已实现原生 per-head 2D attention（无 host 往返），与 host 梯度一致；
-  修复了并行 host 反向在 batch>1 时的 K 偏移 bug（由 batched-vs-separate 测试捕获）；
-- Candle attention：CPU 设备分派到并行 host（约 1.1–1.2×，只差传输），GPU 设备走
-  原生 per-head 2D；MINI_LLM_NATIVE_ATTN=1 可强制原生并有测试覆盖；
-- 注意力块在 `Cpu` 与 `Candle(Cpu)` 上均可端到端训练（loss 下降、参数驻留）；
-- 可运行示例：`cargo run -p mini-llm-backend --example device_attention_block`；
-  语料为 README + 全部 crate 的 `//!`/`///` 注释（88,829 字符，vocab 118，
-  11,103 窗口，8,882/2,221 切分）；
-- 宽度/步数对照：hidden 32 时 held-out 4.80 → 3.61（1,600 步）、→ 3.50
-  （6,400 步）；hidden 64 反而 3.64–3.75，说明单块模型瓶颈在深度而非宽度；
-- 语料再扩：tests 源码整段 + web 端 TS/Astro 源码（仅保留 ASCII），
-  corpus 452.9k 字符、vocab 126、56,609 窗口；
-- 大 batch / 步数（2 层，seq64，warmup+cosine）：batch16 3,000 步
-  2.65/2.26；batch16 + lr0.01 2.56/2.25；batch32 3,000 步 2.18/2.18；
-  batch16 6,000 步 2.10/2.10；batch32 6,000 步 2.04/2.03 为最佳；
-- lr 扫描（600 步、batch16）最佳 lr=0.01（2.61），优于 0.02/0.005/0.04；
-  batch32 下 lr 0.01 与 0.02 结果相同（3,000 步均 2.18），说明不是 lr 限制；
-- hidden 48（batch16，3,000 步）最佳 2.39，差于 hidden 32 的 2.26，加宽不划算；
-- 设备参数序列化：`save_device_checkpoint` / `load_device_checkpoint`（DEVT v2）；
-  checkpoint 含参数 + Adam 一/二阶矩 + step + 超参元数据 + 语料指纹（FNV-1a），
-  支持 `--resume` 续训与 `--load` 直接评估；加载时自动恢复 shapes，语料变化时警告；
-- `--seed` 控制初始化与 dropout：同 seed 重复运行 loss 完全一致，且 seed 写入
-  checkpoint 元数据、加载时自动恢复；
-- 教程文档 `docs/DEVICE_TRAINING.md` 整理完整流程，并已接入文档站；
-- host 注意力按 batch 用 rayon 并行：128 行前向 0.32 → 0.17 ms、反向
-  0.55 → 0.20 ms；端到端 seq64/batch16/3000 步 258 s → 162 s（1.6×），
-  batch32 同配置 ~450 s → 266 s（1.7×）；
-- held-out 改为按文本块切分（末尾 20%），避免随机窗口的上下文泄漏；
-  2 层/seq64/batch16/3,000 步最佳 2.26，与随机窗口一致；
-- 早期对照（旧语料）：warmup+cosine 优于常数 lr（seq16 2.93 vs 3.40），
-  2 层优于 3 层，默认 min-ratio 0.1 / 自动 warmup 优于 0.0/0.2 与 400 步；
-- 另有 `--layer-sweep`（1,600 步、无调度）作为早期基线；
-- 正则化对照（`--sweep`）：wd 0.1 / dropout 0.3 的最佳 held-out 仍在窄带内，
-  数据与深度比正则化更关键；
-- `.github/workflows/cuda.yml`（手动触发）在 GPU runner 上跑 `--features cuda`；
-- CUDA 路径与 Candle CPU 共用代码，但本环境无 GPU，未做运行验证。
-- 设备训练接入 CLI：`mini-llm-cli device-train`（与示例共用实现），
-  `--device cpu|cuda[:N]`；CUDA CI 增加端到端训练 + 重载 checkpoint；
-- 设备模型采样闭环：`--sample/--prompt/--temperature/--top-k`，在设备上前向采样；
-- 设备路径支持 `--corpus PATH...`、`--corpus-chars N` 与字节级 BPE
-  （`--bpe` / `--bpe-vocab`，基础词表 256）；`scripts/fetch-corpora.*`
-  下载 TinyShakespeare / TinyStories 等公开语料（Gutenberg/WikiText 失败仅告警）；
-- checkpoint 量化存储（DEVT v3）：`--checkpoint-format f32|f16|q8`，加载时反量化为
-  f32；实测 80 步 checkpoint f32 163 KB → f16 82 KB（50%）/ q8 42 KB（26%），
-  q8 的 held-out 仅 +0.0002；
+- 早期版本维护了独立的 `DeviceTensor` / 设备 tape / 设备优化器与 `device-train`
+  CLI；为避免教学模型、自动微分和训练循环各维护两份实现，该实现已删除。
+- `mini-llm-backend` 现在只保留 kernel 后端接缝（`lib.rs`：`CpuBackend` +
+  feature-gated `CandleBackend`）和 parity 测试；训练与推理都走同一条
+  `Tensor -> TensorValue -> TinyGpt -> Trainer` 路径。
+- 使用 `--backend candle` 时仍运行同一个 `TinyGpt` 与 `Trainer`，仅把矩阵乘法、
+  softmax、RMSNorm 等 kernel 路由到 Candle。
 
 
 ## Milestone 7 — Training Loop Hardening（已完成）

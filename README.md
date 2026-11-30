@@ -723,150 +723,23 @@ and re-exports.
 - `cpu-edu`: first-principles CPU implementation for learning and correctness.
 - `candle` (feature-gated): the accelerated seam in `mini-llm-backend`; parity
   with the reference kernel is checked in `crates/mini-llm-backend/tests/parity.rs`.
-- **Device tensors**: `mini_llm_backend::DeviceTensor` keeps storage on a `Device`
-  (`Cpu`, or `Candle(Device)` with the feature). `to(&device)` / `to_host()` make
-  every transfer explicit, and `matmul` runs on the device the operands already
-  live on; mixing devices returns an error instead of silently copying. With
-  `--features candle`, `Device::candle_cpu()` is testable here and
-  `Device::candle_cuda(id)` uses the same path on a GPU build.
-- **Device-side backward skeleton**: `DeviceLinear` keeps `W`/`b` on the device,
-  runs `y = xW + b` there, and `backward` computes `dx = G Wᵀ`, `dW = xᵀ G` and
-  `db = ΣG` on the same device. `DeviceMlp` stacks those layers with ReLU
-  (`forward_with_cache` + `backward`), and tests compare `dx`, `dW` and `db` for
-  both layers with host autograd on `Cpu` and `Candle(Cpu)`. `DeviceValue` is the
-  device tape proper: `matmul`/`add`/`relu`/`mean`/`scale` build a graph with
-  topological backward, gradient accumulation and host-autograd parity tests. A
-  40-step MLP regression keeps parameters as `DeviceTensor` and updates them with
-  device `add`/`scale` after each backward; tests compare every step's loss and
-  the final parameters with host autograd. `DeviceAdamW` keeps the first/second
-  moments on the device, applies bias correction and decoupled weight decay there,
-  and matches the host reference formula over eight synthetic steps. Device
-  kernels now include `softmax_rows`, `mean_rows_keepdim`/`sum_rows_keepdim`,
-  `powf`, `gather_rows` and `scatter_add_rows`; the tape builds `softmax_rows`,
-  `layer_norm(gamma, beta, eps)` and embedding `gather_rows` from them, and all
-  three match host autograd on `Cpu` and `Candle(Cpu)`. `cross_entropy` fuses the
-  log-softmax and the `(softmax - onehot) / rows` backward, and `rope_rotate`
-  applies the inverse rotation for its gradient; both are checked against host
-  `TensorValue` on `Cpu` and `Candle(Cpu)`. A 60-step **device FFN block**
-  (embedding → LayerNorm → SwiGLU → residual → LayerNorm → head → cross-entropy)
-  trains with `DeviceAdamW`; the test asserts the loss falls below 80% of its
-  starting value and that every parameter stays device-resident. **Fused
-  attention** (`attention_forward` / `attention_backward`) supports GQA and causal
-  masking and is verified with finite differences. Host attention is parallelized
-  over the batch with rayon. Candle storage has a native per-head 2D
-  implementation (no host round-trip), but on a Candle **CPU** device the kernel
-  dispatches to the parallel host path instead (≈1.1–1.2× host, transfer only);
-  the native path runs on GPU devices and can be forced with
-  `MINI_LLM_NATIVE_ATTN=1` (tests cover it). The batched-vs-separate test also
-  guards the host backward (it caught a batch-offset bug). Reproduce the
-  comparison with
-  `cargo run --release -p mini-llm-backend --example attention_transfer_cost --features candle`.
-  A 40-step **attention
-  block** (embedding → LayerNorm → QKV → attention → out-projection →
-  residual → LayerNorm → head → cross-entropy) trains end-to-end on both `Cpu` and
-  `Candle(Cpu)` device storage and must drop its loss below 80% of the start. Run
-  `cargo run -p mini-llm-backend --example device_attention_block` for a
-  held-out demonstration. The example stacks N layers (LayerNorm → QKV → fused
-  attention → residual, then LayerNorm → SwiGLU → residual) over the repository
-  README plus every crate's `//!`/`///` doc comments (89.3k chars, vocab 118,
-  11.1k windows, 80/20 split), with warmup + cosine by default
-  (`--constant-lr` opt-out, `--batch`, `--seq`, `--lr`, `--min-ratio`, `--warmup`,
-  `--patience`
-  tunable). Test sources and the site's TS/Astro sources are appended (ASCII only,
-  to keep the vocabulary small): 453.8k chars, vocab 127. The held-out set is now
-  a **disjoint suffix block** (20% of the text) instead of random windows, so
-  neighbouring context cannot leak across the split; at 2 layers, seq 64,
-  batch 16 and 3,000 steps it reproduces the random-window result (best 2.26),
-  so the earlier comparisons hold. Results with 2 layers, seq 64, warmup + cosine:
-
-  | configuration | final held-out | best held-out |
-  | --- | --- | --- |
-  | batch 16, 3,000 steps | 2.65 | 2.26 |
-  | batch 16, 3,000 steps, lr 0.01 | 2.56 | 2.25 |
-  | batch 32, 3,000 steps | 2.18 | 2.18 |
-  | batch 16, 6,000 steps | 2.10 | 2.10 |
-  | **batch 32, 6,000 steps** | **2.04** | **2.03** |
-
-  The best checkpoint is serialized with `save_device_tensors`, reloaded and
-  re-evaluated (the example prints both values).
-
-  Larger batches reach a lower loss in the same number of steps, and 6,000 steps
-  is still improving but nearly flat at batch 32. A `--lr-sweep` (600 steps,
-  batch 16) puts the best held-out at lr 0.01 (2.61), ahead of 0.02 (2.63),
-  0.005 (2.67) and 0.04 (2.68); at batch 32, lr 0.01 and 0.02 are identical
-  (2.18 at 3,000 steps), so the batch-32 result is not lr-limited.
-  `--hidden 48` at batch 16 is worse than hidden 32 (2.39 vs 2.26 best), so
-  width does not pay off at this budget. Earlier sweeps (smaller corpora) showed
-  warmup + cosine beating a constant rate and two layers beating three. Training
-  loss is printed as an exponential moving average; `--sweep` compares weight
-  decay 0.1 with dropout 0.3. The best checkpoint is written with
-  `--checkpoint PATH` (default: the temp directory) and stores the parameters,
-  Adam first/second moments and the step, so `--resume PATH` continues the run
-  with the optimizer state intact (the schedule resumes at the saved step).
-  `--load PATH` skips training and reports that checkpoint's held-out loss; the
-  example prints the best step alongside it and reloads the file to verify the
-  saved and reloaded losses agree. Checkpoints also carry their hyperparameters
-  (layers/hidden/seq/batch/seed) and an FNV-1a fingerprint of the corpus, so
-  `--load` and `--resume` restore the shapes even when the command line disagrees
-  and warn when the current corpus no longer matches the one the checkpoint was
-  trained on (held-out losses are then not comparable). `--seed` drives both the
-  initialization and dropout masks: rerunning with the same seed reproduces the
-  same losses exactly.
-- Future backends implement `Backend` and reuse the same parity harness.
-
-### Device-resident training example
-
-[`crates/mini-llm-backend/examples/device_attention_block.rs`](crates/mini-llm-backend/examples/device_attention_block.rs)
-trains a 1–3 layer attention + SwiGLU model end to end on device tensors:
-
-```bash
-cargo run -p mini-llm-backend --example device_attention_block -- \
-  --layers 2 --seq 64 --batch 16 --steps 3000
-
-# same training through the CLI, optionally on CUDA
-cargo run -p mini-llm-cli -- device-train --layers 2 --seq 64 --batch 16 --steps 3000
-cargo run -p mini-llm-cli --features candle -- device-train \
-  --device cuda --layers 1 --seq 32 --batch 8 --steps 40
-
-# byte-level BPE on a downloaded corpus (256 byte tokens + merges)
-cargo run -p mini-llm-cli -- device-train --corpus datasets/tinyshakespeare.txt \
-  --corpus-chars 120000 --bpe --bpe-vocab 256 --steps 400 --sample 80
-
-# train on a downloaded public corpus (scripts/fetch-corpora.*)
-cargo run -p mini-llm-cli -- device-train --corpus datasets/tinystories-valid.txt \
-  --corpus-chars 300000 --layers 1 --seq 32 --batch 8 --steps 400 --sample 120
-
-# train then sample from the best parameters (device forward, no host model)
-cargo run -p mini-llm-cli -- device-train --layers 1 --seq 32 --batch 8 --steps 600 \
-  --sample 120 --prompt "The " --temperature 0.8 --top-k 20
-```
-
-Parameters, gradients and Adam moments stay in `DeviceTensor`; only the corpus,
-dropout masks and logging are plain Rust. Checkpoints are self-describing
-(hyperparameters, corpus fingerprint, seed) and support `--load` and `--resume`.
-`--sample N` runs the trained head on the device, samples N characters
-(`--temperature`, `--top-k`, `--prompt`), and prints the text.
-`--checkpoint-format f32|f16|q8` stores the checkpoint quantized and dequantizes
-on load: f16 halves the file, q8 takes about a quarter, and held-out loss moves by
-~0.0002 in the q8 case (compute stays f32).
-`--device` accepts `cpu` (default), `cuda`, or `cuda:<index>`; the CUDA path
-needs a build with the `candle` feature and a working driver. The full
-walkthrough — corpus construction, block split, checkpoint format,
-measured results and limitations — is in
-[`docs/DEVICE_TRAINING.md`](docs/DEVICE_TRAINING.md).
-
-Autograd and the model still operate on host `Tensor` values; making the training
-graph device-aware is the next architectural step (device-resident parameters,
-device-side backward, and transfers only at the run boundary).
+- The former device-resident stack (`DeviceTensor`, `DeviceValue`, `DeviceAdamW`,
+  `device-train` and its examples) has been removed. `mini-llm-backend` now
+  contains only the Candle seam in `lib.rs`, and the CLI has no `device-train`
+  command.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs three jobs on every push and pull request:
+`.github/workflows/ci.yml` runs these jobs on every push and pull request:
 
-- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`
-  and `cargo test --workspace`;
-- `cargo test -p mini-llm-backend --features candle` for the Candle parity suite;
-- `pnpm install --frozen-lockfile && pnpm run build` for the Astro site.
+- **fmt / clippy / test**: `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`;
+- **candle backend parity**: `cargo test -p mini-llm-backend --features candle`;
+- **MSRV 1.85**: `cargo check --workspace --all-targets`;
+- **feature combinations**: `cargo hack check --workspace --feature-powerset --exclude-features cuda`;
+- **dependency policy**: `cargo deny check` and `cargo audit`;
+- **benchmark compile gate**: `cargo bench -p mini-llm-tensor --bench kernels --no-run`;
+- **docs site**: `pnpm install --frozen-lockfile && pnpm run build`.
 
 The same commands can be run locally; `cargo test --workspace` is the quickest
 gate before committing.
