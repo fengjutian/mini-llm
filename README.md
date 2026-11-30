@@ -110,7 +110,7 @@ events (`event: token` / `event: done`) and counters.
 
 ```bash
 cargo run -p mini-llm-server -- --addr 127.0.0.1:8080 \
-  --checkpoint checkpoints/tiny-gpt.bin --queue 32
+  --checkpoint checkpoints/tiny-gpt.bin --queue 32 [--lora PATH]
 curl -s http://127.0.0.1:8080/metrics
 # {"uptime_seconds":13,"ready":true,"queue_capacity":32,"generate_requests":1,
 #  "tokens_generated":6,"errors":0,"rejected":0}
@@ -438,9 +438,11 @@ cargo run -p mini-llm-cli -- lora-merge --lora checkpoints/tiny-gpt.lora.safeten
 (gate/up/down, up/down for the ReLU MLP, or each MoE expert), so 10 adapters per
 layer in the default model and 12 more per MoE layer. `parameters()` then returns
 only the adapters (the base stays frozen), and the adapters are written as a small
-SafeTensors file instead of the full checkpoint. `lora-merge` folds them back
-into a native checkpoint, and native checkpoints intentionally reject unmerged
-LoRA models so the two formats cannot be confused.
+SafeTensors file instead of the full checkpoint; `lora-train --f16` stores the
+adapters as half precision (about half the bytes, loaded back as f32).
+`lora-merge` folds them back into a native checkpoint, and native checkpoints
+intentionally reject unmerged LoRA models so the two formats cannot be confused.
+Both servers accept `--lora PATH` to serve a checkpoint with adapters applied.
 
 ## Observability and backends
 

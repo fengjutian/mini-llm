@@ -279,7 +279,8 @@ SFT 语料仅用于展示掩码机制。
 - [x] LoRA fine-tuning on Tiny GPT (`lora-train`, `generate --lora`):
   frozen base (attention Q/V + dense/gated/MoE-expert FFN), adapters in SafeTensors,
   metadata records rank/scale, lora-merge folds them back into a
-  native checkpoint, which rejects unmerged LoRA models
+  native checkpoint; optional f16 adapters; both HTTP servers accept --lora;
+  native checkpoints reject unmerged LoRA models
 - [x] Async `mini-llm-server` (axum/tokio): bounded queue, SSE tokens, `/metrics`
 
 实现拆分：

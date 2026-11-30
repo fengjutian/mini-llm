@@ -216,10 +216,7 @@ pub fn save_lora_adapters(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(),
 }
 
 /// Like [`save_lora_adapters`] but stores F16 adapters (half the bytes).
-pub fn save_lora_adapters_f16(
-    path: impl AsRef<Path>,
-    model: &TinyGpt,
-) -> Result<(), TrainError> {
+pub fn save_lora_adapters_f16(path: impl AsRef<Path>, model: &TinyGpt) -> Result<(), TrainError> {
     let adapters = model.lora_adapters();
     let (rank, scale) = model.lora_config().ok_or_else(|| {
         TrainError::Package("model has no LoRA adapters (call TinyGpt::with_lora first)".into())

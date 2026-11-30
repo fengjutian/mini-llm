@@ -124,7 +124,10 @@ fn f16_adapters_roundtrip_within_precision() {
     for ((_, expected), (_, actual)) in source.lora_adapters().iter().zip(target.lora_adapters()) {
         for (expected, actual) in expected.value().data().iter().zip(actual.value().data()) {
             let tolerance = expected.abs() * 1e-3 + 1e-5;
-            assert!((expected - actual).abs() <= tolerance, "f16 {expected} vs {actual}");
+            assert!(
+                (expected - actual).abs() <= tolerance,
+                "f16 {expected} vs {actual}"
+            );
         }
     }
 }
