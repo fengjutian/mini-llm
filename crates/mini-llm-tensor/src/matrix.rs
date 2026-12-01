@@ -259,11 +259,35 @@ impl Tensor {
                 right: other.shape.clone(),
             });
         }
-        let mut data = Vec::with_capacity(batch * m * n);
-        for item in 0..batch {
-            let left = Self::from_2d(m, k, self.data[item * m * k..(item + 1) * m * k].to_vec())?;
-            let right = Self::from_2d(k, n, other.data[item * k * n..(item + 1) * k * n].to_vec())?;
-            data.extend_from_slice(left.matmul(&right)?.data.as_slice());
+        let left = self.data.as_slice();
+        let right = other.data.as_slice();
+        let mut data = vec![0.0f32; batch * m * n];
+        let work = batch.saturating_mul(m).saturating_mul(n).saturating_mul(k);
+        let chunk = m * n;
+        if work >= PARALLEL_MATMUL_WORK {
+            data.par_chunks_mut(chunk)
+                .enumerate()
+                .for_each(|(item, output)| {
+                    multiply_into(
+                        &left[item * m * k..(item + 1) * m * k],
+                        &right[item * k * n..(item + 1) * k * n],
+                        m,
+                        k,
+                        n,
+                        output,
+                    );
+                });
+        } else {
+            for item in 0..batch {
+                multiply_into(
+                    &left[item * m * k..(item + 1) * m * k],
+                    &right[item * k * n..(item + 1) * k * n],
+                    m,
+                    k,
+                    n,
+                    &mut data[item * chunk..(item + 1) * chunk],
+                );
+            }
         }
         Self::new(data, vec![batch, m, n])
     }
@@ -331,6 +355,19 @@ impl Tensor {
 /// Multiply-adds below this count stay on the calling thread.
 const PARALLEL_MATMUL_WORK: usize = 1_000_000;
 
+/// Zero-copy 2-D product into `output`; both inputs are flat row-major slices.
+fn multiply_into(left: &[f32], right: &[f32], m: usize, k: usize, n: usize, output: &mut [f32]) {
+    for row in 0..m {
+        let output_row = &mut output[row * n..(row + 1) * n];
+        let left_row = &left[row * k..(row + 1) * k];
+        for (inner, value) in left_row.iter().enumerate() {
+            let right_row = &right[inner * n..(inner + 1) * n];
+            for (output, weight) in output_row.iter_mut().zip(right_row) {
+                *output += value * weight;
+            }
+        }
+    }
+}
 /// Minimum multiply-adds handed to one thread once parallelism kicks in.
 const WORK_PER_THREAD: usize = 2_000_000;
 

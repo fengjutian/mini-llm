@@ -213,6 +213,38 @@ impl CausalSelfAttention {
         }
     }
 
+    /// Batched attention over all heads at once: `[H, rows, hd]` Q/K/V, one
+    /// batched matmul + softmax + matmul, then back to `[rows, hidden]`.
+    ///
+    /// Numerically equivalent to the per-head loop (same weights, same mask),
+    /// but with fewer per-head buffer allocations.
+    ///
+    /// Experimental: measured slower than the per-head loop at the sizes this
+    /// project trains on, so the default path keeps the loop.
+    pub fn forward_batched(
+        &self,
+        query: &TensorValue,
+        key: &TensorValue,
+        value: &TensorValue,
+        mask: &TensorValue,
+        scale: f32,
+    ) -> Result<TensorValue, ModelError> {
+        let q = query.head_major(self.num_heads, self.head_dim)?;
+        let k = key.head_major(self.num_kv_heads, self.head_dim)?;
+        let v = value.head_major(self.num_kv_heads, self.head_dim)?;
+        let (k, v) = if self.num_heads == self.num_kv_heads {
+            (k, v)
+        } else {
+            (k.expand_kv(self.num_heads)?, v.expand_kv(self.num_heads)?)
+        };
+        let scores = q.matmul_batched(&k.transpose_batched()?)?.scale(scale)?;
+        let scores = scores.add(mask)?;
+        let weights = scores.softmax_rows_batched()?;
+        let attended = weights.matmul_batched(&v)?;
+        let merged = attended.row_major(self.num_heads, self.head_dim)?;
+        Ok(self.output.forward(&merged)?)
+    }
+
     /// One-token step used by cached generation.
     ///
     /// `input` is `[batch, hidden]`; `positions[row]` is the absolute position of

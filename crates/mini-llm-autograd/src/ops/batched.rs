@@ -192,4 +192,56 @@ impl TensorValue {
             backward,
         ))
     }
+
+    /// Repeats key/value heads to query heads: `[kv, rows, hd] -> [heads, rows, hd]`.
+    pub fn expand_kv(&self, heads: usize) -> Result<TensorValue, AutogradError> {
+        let source = self.value();
+        if source.rank() != 3 {
+            return Err(AutogradError::Tensor(
+                mini_llm_tensor::TensorError::ExpectedRank {
+                    expected: 3,
+                    actual: source.rank(),
+                },
+            ));
+        }
+        let (kv_heads, rows, head_dim) = (source.shape()[0], source.shape()[1], source.shape()[2]);
+        if kv_heads == 0 || heads % kv_heads != 0 {
+            return Err(AutogradError::Tensor(
+                mini_llm_tensor::TensorError::ShapeMismatch {
+                    left: vec![heads],
+                    right: vec![kv_heads],
+                },
+            ));
+        }
+        let group = heads / kv_heads;
+        let mut data = vec![0.0f32; heads * rows * head_dim];
+        for head in 0..heads {
+            let from = (head / group) * rows * head_dim;
+            let to = head * rows * head_dim;
+            data[to..to + rows * head_dim]
+                .copy_from_slice(&source.data()[from..from + rows * head_dim]);
+        }
+        let value = Tensor::new(data, vec![heads, rows, head_dim])?;
+        let requires_grad = self.requires_grad() && !crate::no_grad::is_enabled();
+        let backward = requires_grad.then(|| {
+            Rc::new(move |grad: &Tensor| -> Result<Vec<Tensor>, AutogradError> {
+                let mut data = vec![0.0f32; kv_heads * rows * head_dim];
+                for head in 0..heads {
+                    let from = head * rows * head_dim;
+                    let to = (head / group) * rows * head_dim;
+                    for offset in 0..rows * head_dim {
+                        data[to + offset] += grad.data()[from + offset];
+                    }
+                }
+                Ok(vec![Tensor::new(data, vec![kv_heads, rows, head_dim])?])
+            }) as Rc<BackwardFn>
+        });
+        Ok(TensorValue::from_parts(
+            value,
+            requires_grad,
+            "expand_kv",
+            vec![self.clone()],
+            backward,
+        ))
+    }
 }
