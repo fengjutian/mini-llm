@@ -234,6 +234,78 @@ impl Tensor {
         Self::new(output, vec![m, n])
     }
 
+    /// Batched matmul: `[B, M, K] x [B, K, N] -> [B, M, N]`.
+    ///
+    /// Each batch item is an independent 2-D product; the implementation reuses
+    /// the tuned 2-D kernel (including its rayon split) per item.
+    pub fn matmul_batched(&self, other: &Self) -> Result<Self, TensorError> {
+        if self.rank() != 3 {
+            return Err(TensorError::ExpectedRank {
+                expected: 3,
+                actual: self.rank(),
+            });
+        }
+        if other.rank() != 3 {
+            return Err(TensorError::ExpectedRank {
+                expected: 3,
+                actual: other.rank(),
+            });
+        }
+        let (batch, m, k) = (self.shape[0], self.shape[1], self.shape[2]);
+        let (right_batch, right_k, n) = (other.shape[0], other.shape[1], other.shape[2]);
+        if batch != right_batch || k != right_k {
+            return Err(TensorError::MatMulShapeMismatch {
+                left: self.shape.clone(),
+                right: other.shape.clone(),
+            });
+        }
+        let mut data = Vec::with_capacity(batch * m * n);
+        for item in 0..batch {
+            let left = Self::from_2d(m, k, self.data[item * m * k..(item + 1) * m * k].to_vec())?;
+            let right = Self::from_2d(k, n, other.data[item * k * n..(item + 1) * k * n].to_vec())?;
+            data.extend_from_slice(left.matmul(&right)?.data.as_slice());
+        }
+        Self::new(data, vec![batch, m, n])
+    }
+
+    /// Swaps the last two axes of a `[B, M, N]` tensor, giving `[B, N, M]`.
+    pub fn transpose_batched(&self) -> Result<Self, TensorError> {
+        if self.rank() != 3 {
+            return Err(TensorError::ExpectedRank {
+                expected: 3,
+                actual: self.rank(),
+            });
+        }
+        let (batch, rows, cols) = (self.shape[0], self.shape[1], self.shape[2]);
+        let mut data = vec![0.0f32; self.data.len()];
+        for item in 0..batch {
+            for row in 0..rows {
+                for col in 0..cols {
+                    data[item * cols * rows + col * rows + row] =
+                        self.data[item * rows * cols + row * cols + col];
+                }
+            }
+        }
+        Self::new(data, vec![batch, cols, rows])
+    }
+
+    /// Row-wise softmax over the last axis of a `[B, M, N]` tensor.
+    pub fn softmax_rows_batched(&self) -> Result<Self, TensorError> {
+        if self.rank() != 3 {
+            return Err(TensorError::ExpectedRank {
+                expected: 3,
+                actual: self.rank(),
+            });
+        }
+        let (batch, rows, cols) = (self.shape[0], self.shape[1], self.shape[2]);
+        let mut data = Vec::with_capacity(self.data.len());
+        for item in 0..batch {
+            let start = item * rows * cols;
+            let slice = Self::from_2d(rows, cols, self.data[start..start + rows * cols].to_vec())?;
+            data.extend_from_slice(slice.softmax_rows()?.data.as_slice());
+        }
+        Self::new(data, vec![batch, rows, cols])
+    }
     /// Computes `self @ other + bias` with a rank-1 row bias.
     ///
     /// The product buffer is updated in place, avoiding the second full-size

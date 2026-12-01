@@ -278,6 +278,10 @@ impl CausalSelfAttention {
             cache.real[row].push(flag);
         }
 
+        if mini_llm_autograd::no_grad::is_enabled() {
+            return self.forward_step_fast(&query, batch, cache);
+        }
+
         let mut output: Option<TensorValue> = None;
         let total = cache.len();
         for row in 0..batch {
@@ -329,6 +333,97 @@ impl CausalSelfAttention {
             Some(bias) => Ok(merged.add(bias)?),
             None => Ok(merged),
         }
+    }
+
+    /// Decode fast path used when gradients are disabled (generation).
+    ///
+    /// The autograd path builds several nodes per head per token; here the
+    /// single-query-row attention is evaluated directly, with the output
+    /// projection folded into one loop. Results are numerically identical to
+    /// [`Self::forward_step`] (same dot products, stable softmax, same weights).
+    fn forward_step_fast(
+        &self,
+        query: &TensorValue,
+        batch: usize,
+        cache: &AttentionCache,
+    ) -> Result<TensorValue, ModelError> {
+        let hidden = self.num_heads * self.head_dim;
+        let group = self.num_heads / self.num_kv_heads;
+        let scale = 1.0 / (self.head_dim as f32).sqrt();
+        let weight = self.output.weight().value();
+        let bias = self.output.bias().map(|bias| bias.value());
+        let mut rows = vec![0.0f32; batch * hidden];
+
+        for row in 0..batch {
+            let query_row = query.slice_rows(row, 1)?.value();
+            let q = query_row.data();
+            let flags = cache.real_flags(row);
+            for head in 0..self.num_heads {
+                let kv_head = head / group;
+                let keys = &cache.keys[row][kv_head];
+                let values = &cache.values[row][kv_head];
+                let total = keys.shape()[0];
+                let key_data = keys.data();
+                let value_data = values.data();
+
+                let mut scores = vec![0.0f32; total];
+                for position in 0..total {
+                    let key_row =
+                        &key_data[position * self.head_dim..(position + 1) * self.head_dim];
+                    let mut dot = 0.0f32;
+                    for (q, k) in q[head * self.head_dim..(head + 1) * self.head_dim]
+                        .iter()
+                        .zip(key_row)
+                    {
+                        dot += q * k;
+                    }
+                    scores[position] = if flags[position] {
+                        dot * scale
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+
+                // Numerically stable softmax over the cached positions.
+                let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let mut sum = 0.0f32;
+                for score in &mut scores {
+                    *score = (*score - max).exp();
+                    sum += *score;
+                }
+                let inverse = 1.0 / sum;
+                for score in &mut scores {
+                    *score *= inverse;
+                }
+
+                let mut attended = vec![0.0f32; self.head_dim];
+                for (position, probability) in scores.iter().enumerate() {
+                    let value_row =
+                        &value_data[position * self.head_dim..(position + 1) * self.head_dim];
+                    for (attended, value) in attended.iter_mut().zip(value_row) {
+                        *attended += probability * value;
+                    }
+                }
+
+                // `attended [1, head_dim] @ out_weight_slice [head_dim, hidden]`.
+                for output_index in 0..hidden {
+                    let mut projected = 0.0f32;
+                    for (offset, value) in attended.iter().enumerate() {
+                        let weight_index = (head * self.head_dim + offset) * hidden + output_index;
+                        projected += value * weight.data()[weight_index];
+                    }
+                    rows[row * hidden + output_index] += projected;
+                }
+            }
+            if let Some(bias) = &bias {
+                let bias = bias.data();
+                for output_index in 0..hidden {
+                    rows[row * hidden + output_index] += bias[output_index];
+                }
+            }
+        }
+
+        Ok(TensorValue::new(Tensor::from_2d(batch, hidden, rows)?))
     }
 
     /// Trainable tensors: full weights, or only adapters after [`Self::with_lora`].

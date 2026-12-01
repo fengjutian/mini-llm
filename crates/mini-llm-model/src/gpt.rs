@@ -466,6 +466,47 @@ impl TinyGpt {
         sampling: Sampling,
         rng: &mut Rng,
     ) -> Result<Vec<usize>, ModelError> {
+        self.generate_inner(prompt, max_new_tokens, sampling, rng, &[], &mut |_| true)
+    }
+
+    /// Like [`Self::generate_with`], but stops once the generated tail matches
+    /// one of `stops`; the matching tokens are kept in the result.
+    pub fn generate_with_stops(
+        &self,
+        prompt: &[usize],
+        max_new_tokens: usize,
+        sampling: Sampling,
+        rng: &mut Rng,
+        stops: &[Vec<usize>],
+    ) -> Result<Vec<usize>, ModelError> {
+        self.generate_inner(prompt, max_new_tokens, sampling, rng, stops, &mut |_| true)
+    }
+
+    /// Sampling that reports each token as soon as it is sampled.
+    ///
+    /// `on_token` runs inside the decode loop; returning `false` stops
+    /// generation. The full token list is still returned.
+    pub fn generate_streaming(
+        &self,
+        prompt: &[usize],
+        max_new_tokens: usize,
+        sampling: Sampling,
+        rng: &mut Rng,
+        stops: &[Vec<usize>],
+        mut on_token: impl FnMut(usize) -> bool,
+    ) -> Result<Vec<usize>, ModelError> {
+        self.generate_inner(prompt, max_new_tokens, sampling, rng, stops, &mut on_token)
+    }
+
+    fn generate_inner(
+        &self,
+        prompt: &[usize],
+        max_new_tokens: usize,
+        sampling: Sampling,
+        rng: &mut Rng,
+        stops: &[Vec<usize>],
+        on_token: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Vec<usize>, ModelError> {
         let _no_grad = mini_llm_autograd::no_grad::guard();
         let _eval = mini_llm_nn::mode::guard();
         if prompt.is_empty() {
@@ -505,6 +546,15 @@ impl TinyGpt {
             };
             let next = sample_next(&adjusted, self.config.vocab_size, sampling, rng)?;
             tokens.push(next);
+            if !on_token(next) {
+                break;
+            }
+            if stops
+                .iter()
+                .any(|stop| !stop.is_empty() && tokens.ends_with(stop))
+            {
+                break;
+            }
 
             if self.position_embedding.is_some() && tokens.len() >= self.config.max_seq_len {
                 break;
@@ -528,6 +578,33 @@ impl TinyGpt {
         max_new_tokens: usize,
         sampling: Sampling,
         rng: &mut Rng,
+    ) -> Result<Vec<Vec<usize>>, ModelError> {
+        self.generate_batch_inner(prompts, max_new_tokens, sampling, rng, &[])
+    }
+
+    /// Like [`Self::generate_batch`], with per-sequence stop sequences.
+    ///
+    /// A sequence stops growing as soon as its generated tail matches one of
+    /// `stops`; the other sequences keep going, so the returned lengths differ.
+    /// The matching stop tokens are kept.
+    pub fn generate_batch_with_stops(
+        &self,
+        prompts: &[Vec<usize>],
+        max_new_tokens: usize,
+        sampling: Sampling,
+        rng: &mut Rng,
+        stops: &[Vec<usize>],
+    ) -> Result<Vec<Vec<usize>>, ModelError> {
+        self.generate_batch_inner(prompts, max_new_tokens, sampling, rng, stops)
+    }
+
+    fn generate_batch_inner(
+        &self,
+        prompts: &[Vec<usize>],
+        max_new_tokens: usize,
+        sampling: Sampling,
+        rng: &mut Rng,
+        stops: &[Vec<usize>],
     ) -> Result<Vec<Vec<usize>>, ModelError> {
         let _no_grad = mini_llm_autograd::no_grad::guard();
         let _eval = mini_llm_nn::mode::guard();
@@ -589,7 +666,11 @@ impl TinyGpt {
                 }
                 sequences[index][lengths[index]] = next;
                 lengths[index] += 1;
-                if lengths[index] >= self.config.max_seq_len {
+                if lengths[index] >= self.config.max_seq_len
+                    || stops.iter().any(|stop| {
+                        !stop.is_empty() && sequences[index][..lengths[index]].ends_with(stop)
+                    })
+                {
                     active[index] = false;
                 }
             }
@@ -614,6 +695,34 @@ impl TinyGpt {
         max_new_tokens: usize,
         sampling: Sampling,
         rng: &mut Rng,
+    ) -> Result<Vec<Vec<usize>>, ModelError> {
+        self.generate_batch_cached_inner(prompts, max_new_tokens, sampling, rng, &[])
+    }
+
+    /// Like [`Self::generate_batch_cached`], truncating each result at its first
+    /// stop sequence.
+    ///
+    /// The shared batched forward pass cannot skip a row early, so this trims
+    /// after generation instead of saving compute; use
+    /// [`Self::generate_batch_with_stops`] when early exit matters.
+    pub fn generate_batch_cached_with_stops(
+        &self,
+        prompts: &[Vec<usize>],
+        max_new_tokens: usize,
+        sampling: Sampling,
+        rng: &mut Rng,
+        stops: &[Vec<usize>],
+    ) -> Result<Vec<Vec<usize>>, ModelError> {
+        self.generate_batch_cached_inner(prompts, max_new_tokens, sampling, rng, stops)
+    }
+
+    fn generate_batch_cached_inner(
+        &self,
+        prompts: &[Vec<usize>],
+        max_new_tokens: usize,
+        sampling: Sampling,
+        rng: &mut Rng,
+        stops: &[Vec<usize>],
     ) -> Result<Vec<Vec<usize>>, ModelError> {
         let _no_grad = mini_llm_autograd::no_grad::guard();
         let _eval = mini_llm_nn::mode::guard();
@@ -697,6 +806,26 @@ impl TinyGpt {
             for (row, slot) in last_logits.iter_mut().enumerate() {
                 let start = row * self.config.vocab_size;
                 *slot = Some(data[start..start + self.config.vocab_size].to_vec());
+            }
+        }
+
+        if !stops.is_empty() {
+            for (row, sequence) in tokens.iter_mut().enumerate() {
+                let prompt_len = prompts[row].len();
+                let mut end = sequence.len();
+                for stop in stops {
+                    if stop.is_empty() || stop.len() > sequence.len().saturating_sub(prompt_len) {
+                        continue;
+                    }
+                    if let Some(index) = sequence[prompt_len..]
+                        .windows(stop.len())
+                        .position(|window| window == stop.as_slice())
+                    {
+                        // Keep the stop tokens, like the early-stop paths.
+                        end = end.min(prompt_len + index + stop.len());
+                    }
+                }
+                sequence.truncate(end);
             }
         }
 

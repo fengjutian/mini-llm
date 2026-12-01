@@ -113,7 +113,10 @@ cargo run -p mini-llm-server -- --addr 127.0.0.1:8080 \
   --checkpoint checkpoints/tiny-gpt.bin --queue 32 [--lora PATH]
 curl -s http://127.0.0.1:8080/metrics
 # {"uptime_seconds":13,"ready":true,"queue_capacity":32,"generate_requests":1,
-#  "tokens_generated":6,"errors":0,"rejected":0}
+#  "tokens_generated":6,"errors":0,"rejected":0,
+#  "latency_ms_mean":1.0,"latency_ms_p50":1,"latency_ms_p95":1,"latency_samples":1,
+#  "queue_ms_mean":0.0,"queue_ms_p95":0,"queue_waits_samples":1,
+#  "tokens_per_second":0.46,"tokens_per_second_60s":0.4}
 ```
 
 `GET /health` reports `ready`/`loading`, `GET /metrics` the counters above, and
@@ -186,6 +189,21 @@ The training loop includes what a real run needs:
   tokenizer it used (format version 4) and `generate`/`eval` decode accordingly.
   Encoding keeps the sequence in a linked list and candidates in a min-heap, so
   it is O(n log n) rather than rescanning per merge.
+
+Character-level and BPE are not just an encoding detail; on the same 20k-step
+run (hidden 64, 2 layers, block 48, TinyShakespeare) they trade quality for
+simplicity:
+
+| tokenizer | params | wall time | val loss (per token) | ≈ bits/char | samples |
+| --- | --- | --- | --- | --- | --- |
+| char (vocab 65) | 133k | 330 s | 1.754 | ≈ 2.53 | misspelled pseudo-words |
+| byte BPE (vocab 512) | 190k | 396 s | 3.260 | ≈ 2.40 | real words, punctuation, names like `DUKE VINCENTIO:` |
+
+Per-token losses are not comparable across vocabularies; the bits/char column
+divides each loss by the measured ~1.96 tokens/char compression ratio (window
+counts on the identical corpus). Use BPE when generated text quality matters,
+and character level when the lesson is the tokenizer itself: 65 ids are trivial
+to print, inspect and hand-check.
 
 ## Autograd engine
 
@@ -319,15 +337,11 @@ x = x + FFN(Norm(x))           # FFN: ReLU-MLP | SwiGLU | top-k MoE
 
 | Switch | Options | Default in `ModelConfig::modern()` |
 | --- | --- | --- |
-| 
-orm` | `LayerNorm`, `RmsNorm` | `RmsNorm` |
+| `norm` | `LayerNorm`, `RmsNorm` | `RmsNorm` |
 | `position` | `Learned`, `Rope` | `Rope` |
 | `feed_forward` | `Relu`, `SwiGlu` | `SwiGlu` |
-| 
-um_kv_heads` | any divisor of 
-um_heads` | half the query heads (GQA) |
-| 
-um_experts` | `1` = dense, `>1` = MoE per block | `1` |
+| `num_kv_heads` | any divisor of `num_heads` | half the query heads (GQA) |
+| `num_experts` | `1` = dense, `>1` = MoE per block | `1` |
 | `dropout` | residual-branch dropout probability, `0.0` disables | `0.0` |
 
 Attention flattens the batch to `[batch·seq, hidden]` and applies a **block-diagonal
@@ -341,8 +355,32 @@ appends to `AttentionCache` instead of recomputing the window.
 produce identical greedy tokens for both the classic and the modern stack.
 
 `cargo bench -p mini-llm-model --bench generate` compares the two end to end:
-32 new tokens on the default model take about 5.5 ms with the cache versus 30 ms
-without (roughly 5.3× faster, ~5.8k versus ~1.1k tokens/s on this CPU).
+32 new tokens on the default model take about 2.6–2.9 ms with the cache versus
+19–23 ms without (roughly 7–8×, about 11–12k versus ~1.5k tokens/s on this CPU).
+
+Decode has its own fast path: inside `no_grad` (what generation uses),
+`forward_step` evaluates the single query row directly — dot products over the
+cached keys, a stable softmax, and a fused output projection — instead of building
+the regular autograd nodes. The autograd path is still used whenever gradients are
+enabled. An A/B run of the benchmark with the fast path disabled measured 3.6–3.8 ms
+for the same 32 tokens, so the fast path is worth roughly 25–30%.
+
+Both `generate` and `POST /generate` accept stop sequences (`--stop TEXT`,
+repeatable, or `"stop": ["..."]` in the request): generation ends as soon as the
+encoded stop appears in the generated tail, and the stop tokens are not returned.
+For example `generate "ROMEO:" 120 0 --stop "the"` returns just the prefix before
+the first `the`.
+
+`--batch N` also honours `--stop`; that path reuses the cached batch generator,
+which trims each row after generation instead of stopping a row early, because
+all rows share one batched forward pass. The model API mirrors this:
+`generate_batch_with_stops` stops per sequence, while
+`generate_batch_cached_with_stops` truncates afterwards.
+
+`--stream` prints each token as it is decoded (calling
+`TinyGpt::generate_streaming`, whose callback runs inside the decode loop and can
+return `false` to stop). Streaming is skipped when `--stop` or `--batch N` is
+used, since both need to buffer before deciding what to print.
 
 The training stack:
 

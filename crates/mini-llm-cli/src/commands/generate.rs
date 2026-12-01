@@ -92,6 +92,23 @@ pub fn run(arguments: &[String]) {
         repetition_penalty,
     };
 
+    let stream = arguments.iter().any(|argument| argument == "--stream");
+    let mut stops: Vec<String> = Vec::new();
+    let mut argument_index = 0;
+    while argument_index < arguments.len() {
+        if arguments[argument_index] == "--stop" {
+            if let Some(value) = arguments.get(argument_index + 1) {
+                stops.push(value.clone());
+            }
+            argument_index += 2;
+        } else if let Some(rest) = arguments[argument_index].strip_prefix("--stop=") {
+            stops.push(rest.to_string());
+            argument_index += 1;
+        } else {
+            argument_index += 1;
+        }
+    }
+
     let checkpoint = checkpoint_path(arguments);
     let (mut model, tokenizer) = match load_checkpoint(&checkpoint) {
         Ok(loaded) => loaded,
@@ -144,18 +161,62 @@ pub fn run(arguments: &[String]) {
     };
 
     let mut rng = Rng::new(seed);
+    let stop_sequences: Vec<Vec<usize>> = stops
+        .iter()
+        .filter_map(|stop| tokenizer.encode(stop).ok())
+        .filter(|tokens| !tokens.is_empty())
+        .collect();
     if batch > 1 {
         let prompts = vec![encoded.clone(); batch];
-        let generated = model
-            .generate_batch_cached(&prompts, count, sampling, &mut rng)
-            .expect("generate");
+        let generated = if stop_sequences.is_empty() {
+            model
+                .generate_batch_cached(&prompts, count, sampling, &mut rng)
+                .expect("generate")
+        } else {
+            model
+                .generate_batch_cached_with_stops(
+                    &prompts,
+                    count,
+                    sampling,
+                    &mut rng,
+                    &stop_sequences,
+                )
+                .expect("generate")
+        };
         for (index, tokens) in generated.iter().enumerate() {
-            println!("  [{index}] {}", tokenizer.decode(tokens).expect("decode"));
+            let text = tokenizer.decode(tokens).expect("decode");
+            let text = match stops.iter().filter_map(|stop| text.find(stop)).min() {
+                Some(position) => &text[..position],
+                None => &text,
+            };
+            println!("  [{index}] {text}");
         }
-    } else {
-        let generated = model
-            .generate_with(&encoded, count, sampling, &mut rng)
+    } else if stream && stop_sequences.is_empty() {
+        use std::io::Write;
+
+        model
+            .generate_streaming(&encoded, count, sampling, &mut rng, &[], |token| {
+                print!("{}", tokenizer.decode(&[token]).unwrap_or_default());
+                let _ = std::io::stdout().flush();
+                true
+            })
             .expect("generate");
-        println!("{}", tokenizer.decode(&generated).expect("decode"));
+        println!();
+    } else {
+        let generated = if stop_sequences.is_empty() {
+            model
+                .generate_with(&encoded, count, sampling, &mut rng)
+                .expect("generate")
+        } else {
+            model
+                .generate_with_stops(&encoded, count, sampling, &mut rng, &stop_sequences)
+                .expect("generate")
+        };
+        let text = tokenizer.decode(&generated).expect("decode");
+        let text = match stops.iter().filter_map(|stop| text.find(stop)).min() {
+            Some(index) => &text[..index],
+            None => &text,
+        };
+        println!("{text}");
     }
 }

@@ -22,12 +22,67 @@ SSE generation:
 ```bash
 curl -N -X POST http://127.0.0.1:8080/generate \
   -H 'content-type: application/json' \
-  -d '{"prompt":"The ","tokens":32,"temperature":0.8,"seed":7}'
+  -d '{"prompt":"The ","tokens":32,"temperature":0.8,"seed":7,"stop":["\n"]}'
 ```
 
 The HTTP side accepts concurrent clients, the queue applies backpressure, and a
 full queue returns HTTP 429. Generation remains serialized intentionally because
 the teaching autograd graph uses `Rc<RefCell<_>>`.
+
+`stop` is an optional list of strings: the worker encodes each one with the
+checkpoint tokenizer, stops as soon as the generated tail matches, and does not
+emit the stop sequence itself. An empty or unmatched list leaves generation
+unchanged.
+
+Common patterns:
+
+| goal | request field |
+| --- | --- |
+| stop at the end of a line | `"stop": ["\n"]` |
+| stop at the next speaker label | `"stop": ["\nROMEO:", "\nJULIET:"]` |
+| stop at a closing code fence | `"stop": ["```"]` |
+| stop before a chat marker | `"stop": ["<|user|>"]` |
+
+Matching is token-wise (case-sensitive) after encoding, so a stop string the
+tokenizer cannot represent exactly will never match. The stop tokens are
+generated internally (the model context stays valid) but are trimmed before the
+SSE response, so clients never see them. The CLI `generate` command accepts the
+same option as `--stop TEXT` (repeatable); with `--batch N` it uses the cached
+batch path, which trims after generation rather than stopping early.
+
+## Metrics
+
+`GET /metrics` returns the counters plus the latency of completed generations
+(measured from worker pickup to the final `done` event, excluding queue wait):
+
+```json
+{
+  "uptime_seconds": 13,
+  "ready": true,
+  "queue_capacity": 32,
+  "generate_requests": 1,
+  "tokens_generated": 6,
+  "errors": 0,
+  "rejected": 0,
+  "latency_ms_mean": 1.0,
+  "latency_ms_p50": 1,
+  "latency_ms_p95": 1,
+  "latency_samples": 1,
+  "queue_ms_mean": 0.0,
+  "queue_ms_p95": 0,
+  "queue_waits_samples": 1,
+  "tokens_per_second": 0.46,
+  "tokens_per_second_60s": 0.4
+}
+```
+
+Latency samples are kept in a ring of the last 1024 generations, so the
+percentiles describe recent traffic rather than the whole process lifetime.
+`queue_ms_*` is the time between `POST /generate` enqueueing a job and the worker
+picking it up (a queue-full rejection is counted in `rejected` instead).
+`tokens_per_second` is a lifetime average (`tokens_generated / uptime_seconds`),
+while `tokens_per_second_60s` sums the tokens of requests completed in the last
+60 seconds and divides by 60, so it reads low for the first minute of a run.
 
 ## SafeTensors exchange
 

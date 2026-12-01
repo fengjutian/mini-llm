@@ -85,5 +85,58 @@ fn softmax_large(c: &mut Criterion) {
     });
 }
 
-criterion_group!(kernels, matmul, softmax, softmax_large, elementwise, affine);
+fn batched_matmul(c: &mut Criterion) {
+    for (batch, m, k, n) in [(8usize, 1usize, 64usize, 64usize), (8, 32, 64, 64)] {
+        let left = Tensor::new(
+            (0..batch * m * k)
+                .map(|i| (i as f32 * 0.01).sin())
+                .collect(),
+            vec![batch, m, k],
+        )
+        .unwrap();
+        let right = Tensor::new(
+            (0..batch * k * n)
+                .map(|i| (i as f32 * 0.013).cos())
+                .collect(),
+            vec![batch, k, n],
+        )
+        .unwrap();
+        let label = format!("matmul_batched/{batch}x{m}x{k}x{n}");
+        c.bench_function(&label, |b| {
+            b.iter(|| black_box(&left).matmul_batched(black_box(&right)).unwrap())
+        });
+
+        let loop_label = format!("matmul_loop/{batch}x{m}x{k}x{n}");
+        c.bench_function(&loop_label, |b| {
+            b.iter(|| {
+                let mut data = Vec::with_capacity(batch * m * n);
+                for item in 0..batch {
+                    let left_slice = Tensor::from_2d(
+                        m,
+                        k,
+                        left.data()[item * m * k..(item + 1) * m * k].to_vec(),
+                    )
+                    .unwrap();
+                    let right_slice = Tensor::from_2d(
+                        k,
+                        n,
+                        right.data()[item * k * n..(item + 1) * k * n].to_vec(),
+                    )
+                    .unwrap();
+                    data.extend_from_slice(left_slice.matmul(&right_slice).unwrap().data());
+                }
+                black_box(data)
+            })
+        });
+    }
+}
+criterion_group!(
+    kernels,
+    matmul,
+    batched_matmul,
+    softmax,
+    softmax_large,
+    elementwise,
+    affine
+);
 criterion_main!(kernels);

@@ -130,11 +130,13 @@ fn usage() {
     println!("  train [steps]        train Tiny GPT; model: --hidden N --layers N --heads N");
     println!("                       --kv-heads N --block N; training: --seed N --dropout P");
     println!("                       --accum N --early-stop N --resume --corpus PATH[,PATH] --output PATH");
+    println!("                       --bpe --vocab N (byte-level BPE instead of characters)");
     println!("                       `--corpus` accepts several paths or a directory");
     println!("  generate [prompt] [tokens] [temp] [--top-k N] [--top-p P] [--batch N]");
-    println!("                      [--repetition-penalty P] [--seed N] [--checkpoint PATH]");
-    println!("                      [--lora PATH --lora-rank N --lora-alpha A]");
-    println!("                       [--seed N] [--checkpoint PATH]");
+    println!("                      [--repetition-penalty P] [--seed N] [--stop TEXT] [--stream]");
+    println!(
+        "                      [--checkpoint PATH] [--lora PATH --lora-rank N --lora-alpha A]"
+    );
     println!("                       sample text from the saved checkpoint (KV cache)");
     println!("  moe                  mixture-of-experts routing demo");
     println!("  eval [batches]       validation loss (flags: --corpus PATH, --checkpoint PATH)");

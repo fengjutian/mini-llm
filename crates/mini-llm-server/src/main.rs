@@ -1,9 +1,10 @@
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -19,6 +20,8 @@ use tokio_stream::wrappers::ReceiverStream;
 
 const DEFAULT_QUEUE: usize = 32;
 const MAX_TOKENS: usize = 512;
+const LATENCY_SAMPLES: usize = 1024;
+const RATE_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct AppState {
@@ -35,6 +38,9 @@ struct Metrics {
     tokens_generated: AtomicU64,
     errors: AtomicU64,
     rejected: AtomicU64,
+    durations_ms: Mutex<Vec<u64>>,
+    queue_waits_ms: Mutex<Vec<u64>>,
+    recent_tokens: Mutex<VecDeque<(Instant, u64)>>,
 }
 
 impl Metrics {
@@ -45,20 +51,113 @@ impl Metrics {
         }
     }
 
+    /// Records tokens produced by one completed request.
+    fn record_tokens(&self, tokens: u64) {
+        if let Ok(mut recent) = self.recent_tokens.lock() {
+            recent.push_back((Instant::now(), tokens));
+        }
+    }
+
+    /// Tokens per second over the last [`RATE_WINDOW`], divided by the window.
+    fn tokens_per_second_window(&self) -> f64 {
+        let Ok(mut recent) = self.recent_tokens.lock() else {
+            return 0.0;
+        };
+        let now = Instant::now();
+        while let Some((recorded_at, _)) = recent.front() {
+            if now.saturating_duration_since(*recorded_at) > RATE_WINDOW {
+                recent.pop_front();
+            } else {
+                break;
+            }
+        }
+        let tokens: u64 = recent.iter().map(|(_, tokens)| *tokens).sum();
+        tokens as f64 / RATE_WINDOW.as_secs_f64()
+    }
+
+    /// Records one completed generation (queue wait excluded).
+    fn record_latency(&self, millis: u64) {
+        if let Ok(mut durations) = self.durations_ms.lock() {
+            if durations.len() == LATENCY_SAMPLES {
+                durations.remove(0);
+            }
+            durations.push(millis);
+        }
+    }
+
+    /// Records how long a job waited in the queue before pickup.
+    fn record_queue_wait(&self, millis: u64) {
+        if let Ok(mut waits) = self.queue_waits_ms.lock() {
+            if waits.len() == LATENCY_SAMPLES {
+                waits.remove(0);
+            }
+            waits.push(millis);
+        }
+    }
+
+    /// `(mean, p50, p95, samples)` in milliseconds.
+    fn latency_summary(&self) -> (f64, u64, u64, usize) {
+        match self.durations_ms.lock() {
+            Ok(values) => summarize(&values),
+            Err(_) => (0.0, 0, 0, 0),
+        }
+    }
+
+    /// `(mean, p50, p95, samples)` in milliseconds.
+    fn queue_summary(&self) -> (f64, u64, u64, usize) {
+        match self.queue_waits_ms.lock() {
+            Ok(values) => summarize(&values),
+            Err(_) => (0.0, 0, 0, 0),
+        }
+    }
+
     fn snapshot(&self, ready: bool, queue_capacity: usize) -> MetricsSnapshot {
+        let (latency_ms_mean, latency_ms_p50, latency_ms_p95, latency_samples) =
+            self.latency_summary();
+        let (queue_ms_mean, _, queue_ms_p95, queue_waits_samples) = self.queue_summary();
+        let uptime_seconds = self
+            .started
+            .map(|started| started.elapsed().as_secs())
+            .unwrap_or(0);
+        let tokens_generated = self.tokens_generated.load(Ordering::Relaxed);
+        let tokens_per_second = if uptime_seconds == 0 {
+            0.0
+        } else {
+            tokens_generated as f64 / uptime_seconds as f64
+        };
+        let tokens_per_second_60s = self.tokens_per_second_window();
         MetricsSnapshot {
-            uptime_seconds: self
-                .started
-                .map(|started| started.elapsed().as_secs())
-                .unwrap_or(0),
+            uptime_seconds,
             ready,
             queue_capacity,
             generate_requests: self.generate_requests.load(Ordering::Relaxed),
-            tokens_generated: self.tokens_generated.load(Ordering::Relaxed),
+            tokens_generated,
             errors: self.errors.load(Ordering::Relaxed),
             rejected: self.rejected.load(Ordering::Relaxed),
+            latency_ms_mean,
+            latency_ms_p50,
+            latency_ms_p95,
+            latency_samples,
+            queue_ms_mean,
+            queue_ms_p95,
+            queue_waits_samples,
+            tokens_per_second,
+            tokens_per_second_60s,
         }
     }
+}
+
+fn summarize(values: &[u64]) -> (f64, u64, u64, usize) {
+    if values.is_empty() {
+        return (0.0, 0, 0, 0);
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    let samples = sorted.len();
+    let mean = sorted.iter().map(|value| *value as f64).sum::<f64>() / samples as f64;
+    let p50 = sorted[samples * 50 / 100];
+    let p95 = sorted[(samples * 95 / 100).min(samples - 1)];
+    (mean, p50, p95, samples)
 }
 
 #[derive(Serialize)]
@@ -70,11 +169,21 @@ struct MetricsSnapshot {
     tokens_generated: u64,
     errors: u64,
     rejected: u64,
+    latency_ms_mean: f64,
+    latency_ms_p50: u64,
+    latency_ms_p95: u64,
+    latency_samples: usize,
+    queue_ms_mean: f64,
+    queue_ms_p95: u64,
+    queue_waits_samples: usize,
+    tokens_per_second: f64,
+    tokens_per_second_60s: f64,
 }
 
 struct Job {
     request: GenerateRequest,
     events: mpsc::Sender<Result<Event, Infallible>>,
+    queued_at: Instant,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,8 +197,27 @@ struct GenerateRequest {
     top_p: Option<f32>,
     #[serde(default = "default_repetition_penalty")]
     repetition_penalty: f32,
+    #[serde(default)]
+    stop: Vec<String>,
     #[serde(default = "default_seed")]
     seed: u64,
+}
+
+/// Index where the first stop sequence starts (generated tail only).
+fn trim_at_stop(tokens: &[usize], prompt_len: usize, stops: &[Vec<usize>]) -> usize {
+    let mut end = tokens.len();
+    for stop in stops {
+        if stop.is_empty() || stop.len() > tokens.len().saturating_sub(prompt_len) {
+            continue;
+        }
+        if let Some(index) = tokens[prompt_len..]
+            .windows(stop.len())
+            .position(|window| window == stop.as_slice())
+        {
+            end = end.min(prompt_len + index);
+        }
+    }
+    end
 }
 
 #[derive(Serialize)]
@@ -176,10 +304,17 @@ async fn generate(
         .metrics
         .generate_requests
         .fetch_add(1, Ordering::Relaxed);
-    state.jobs.try_send(Job { request, events }).map_err(|_| {
-        state.metrics.rejected.fetch_add(1, Ordering::Relaxed);
-        StatusCode::TOO_MANY_REQUESTS
-    })?;
+    state
+        .jobs
+        .try_send(Job {
+            request,
+            events,
+            queued_at: Instant::now(),
+        })
+        .map_err(|_| {
+            state.metrics.rejected.fetch_add(1, Ordering::Relaxed);
+            StatusCode::TOO_MANY_REQUESTS
+        })?;
     Ok(Sse::new(ReceiverStream::new(stream)).keep_alive(KeepAlive::default()))
 }
 
@@ -224,6 +359,8 @@ fn start_model_worker(
             }
             ready.store(true, Ordering::Release);
             while let Some(job) = jobs.blocking_recv() {
+                let started = Instant::now();
+                let queued_ms = started.saturating_duration_since(job.queued_at).as_millis() as u64;
                 let encoded = match tokenizer.encode(&job.request.prompt) {
                     Ok(tokens) if !tokens.is_empty() => tokens,
                     Ok(_) => vec![0],
@@ -232,6 +369,8 @@ fn start_model_worker(
                         let _ = job.events.blocking_send(Ok(Event::default()
                             .event("error")
                             .data(error.to_string())));
+                        metrics.record_queue_wait(queued_ms);
+                        metrics.record_latency(started.elapsed().as_millis() as u64);
                         continue;
                     }
                 };
@@ -241,12 +380,34 @@ fn start_model_worker(
                     top_p: job.request.top_p,
                     repetition_penalty: job.request.repetition_penalty,
                 };
+                let stop_sequences: Vec<Vec<usize>> = job
+                    .request
+                    .stop
+                    .iter()
+                    .filter_map(|stop| tokenizer.encode(stop).ok())
+                    .filter(|tokens| !tokens.is_empty())
+                    .collect();
                 let mut rng = Rng::new(job.request.seed);
-                match model.generate_with(&encoded, job.request.tokens, sampling, &mut rng) {
+                let generated_tokens = if stop_sequences.is_empty() {
+                    model.generate_with(&encoded, job.request.tokens, sampling, &mut rng)
+                } else {
+                    model.generate_with_stops(
+                        &encoded,
+                        job.request.tokens,
+                        sampling,
+                        &mut rng,
+                        &stop_sequences,
+                    )
+                };
+                match generated_tokens {
                     Ok(tokens) => {
+                        let end = trim_at_stop(&tokens, encoded.len(), &stop_sequences);
+                        let tokens = &tokens[..end];
+                        let generated = (tokens.len() - encoded.len()) as u64;
                         metrics
                             .tokens_generated
-                            .fetch_add((tokens.len() - encoded.len()) as u64, Ordering::Relaxed);
+                            .fetch_add(generated, Ordering::Relaxed);
+                        metrics.record_tokens(generated);
                         for token in &tokens[encoded.len()..] {
                             let text = tokenizer.decode(&[*token]).unwrap_or_default();
                             if job
@@ -268,6 +429,8 @@ fn start_model_worker(
                             .data(error.to_string())));
                     }
                 }
+                metrics.record_queue_wait(queued_ms);
+                metrics.record_latency(started.elapsed().as_millis() as u64);
             }
         })
         .expect("start model worker");
@@ -315,6 +478,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stop_trimming_cuts_at_first_match() {
+        let tokens = [1, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(trim_at_stop(&tokens, 2, &[vec![4, 5]]), 3);
+        assert_eq!(trim_at_stop(&tokens, 2, &[vec![7]]), 6);
+        assert_eq!(trim_at_stop(&tokens, 2, &[vec![9]]), 8);
+        assert_eq!(trim_at_stop(&tokens, 2, &[]), 8);
+    }
+    #[test]
     fn snapshot_reports_counters_and_uptime() {
         let metrics = Metrics::new();
         metrics.generate_requests.fetch_add(3, Ordering::Relaxed);
@@ -328,5 +499,26 @@ mod tests {
         assert_eq!(snapshot.rejected, 2);
         assert!(snapshot.ready);
         assert_eq!(snapshot.queue_capacity, 8);
+    }
+
+    #[test]
+    fn snapshot_reports_latency_percentiles() {
+        let metrics = Metrics::new();
+        for millis in [10, 20, 30, 40, 50] {
+            metrics.record_latency(millis);
+        }
+        metrics.record_queue_wait(4);
+        metrics.record_queue_wait(8);
+        metrics.record_tokens(120);
+        let snapshot = metrics.snapshot(true, 8);
+        assert_eq!(snapshot.latency_samples, 5);
+        assert!((snapshot.latency_ms_mean - 30.0).abs() < 1e-9);
+        assert_eq!(snapshot.latency_ms_p50, 30);
+        assert_eq!(snapshot.latency_ms_p95, 50);
+        assert_eq!(snapshot.queue_waits_samples, 2);
+        assert!((snapshot.queue_ms_mean - 6.0).abs() < 1e-9);
+        assert_eq!(snapshot.queue_ms_p95, 8);
+        assert!(snapshot.tokens_per_second >= 0.0);
+        assert!((snapshot.tokens_per_second_60s - 2.0).abs() < 1e-9);
     }
 }

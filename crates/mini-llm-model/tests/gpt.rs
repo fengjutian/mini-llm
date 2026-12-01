@@ -581,3 +581,87 @@ fn moe_experts_get_lora_adapters() {
     );
     assert_eq!(lora.parameters().len(), names.len());
 }
+
+#[test]
+fn stop_sequences_end_generation_early() {
+    let mut rng = Rng::new(3);
+    let base = TinyGpt::new(ModelConfig::modern(32), &mut rng).unwrap();
+    let prompt = [1usize, 2, 3];
+    let sampling = Sampling::greedy();
+    let full = base
+        .generate_with(&prompt, 20, sampling, &mut Rng::new(9))
+        .unwrap();
+    assert!(full.len() > prompt.len() + 3);
+    let stop = full[prompt.len()..prompt.len() + 3].to_vec();
+
+    let stopped = base
+        .generate_with_stops(
+            &prompt,
+            20,
+            sampling,
+            &mut Rng::new(9),
+            std::slice::from_ref(&stop),
+        )
+        .unwrap();
+    assert_eq!(stopped.len(), prompt.len() + 3);
+    assert!(stopped.ends_with(&stop));
+}
+
+#[test]
+fn batch_stops_stop_each_sequence_independently() {
+    let mut rng = Rng::new(4);
+    let model = TinyGpt::new(ModelConfig::modern(32), &mut rng).unwrap();
+    let prompts = vec![vec![1usize, 2], vec![3usize, 4]];
+    let sampling = Sampling::greedy();
+    let plain = model
+        .generate_batch(&prompts, 12, sampling, &mut Rng::new(2))
+        .unwrap();
+    let stop = plain[0][prompts[0].len()..prompts[0].len() + 2].to_vec();
+
+    let stopped = model
+        .generate_batch_with_stops(
+            &prompts,
+            12,
+            sampling,
+            &mut Rng::new(2),
+            std::slice::from_ref(&stop),
+        )
+        .unwrap();
+    assert_eq!(stopped[0].len(), prompts[0].len() + 2);
+    assert!(stopped[0].ends_with(&stop));
+
+    let cached = model
+        .generate_batch_cached_with_stops(
+            &prompts,
+            12,
+            sampling,
+            &mut Rng::new(2),
+            std::slice::from_ref(&stop),
+        )
+        .unwrap();
+    assert_eq!(cached[0].len(), prompts[0].len() + 2);
+    assert!(cached[0].ends_with(&stop));
+}
+
+#[test]
+fn streaming_callback_receives_tokens_and_can_stop() {
+    let mut rng = Rng::new(5);
+    let model = TinyGpt::new(ModelConfig::modern(32), &mut rng).unwrap();
+    let prompt = [1usize, 2];
+    let mut seen = Vec::new();
+    let tokens = model
+        .generate_streaming(
+            &prompt,
+            10,
+            Sampling::greedy(),
+            &mut Rng::new(2),
+            &[],
+            |token| {
+                seen.push(token);
+                seen.len() < 3
+            },
+        )
+        .unwrap();
+    assert_eq!(tokens.len(), prompt.len() + 3);
+    assert_eq!(seen, tokens[prompt.len()..]);
+}
