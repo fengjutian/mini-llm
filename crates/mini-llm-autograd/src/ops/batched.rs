@@ -83,4 +83,113 @@ impl TensorValue {
             backward,
         ))
     }
+
+    /// Rearranges `[rows, heads * head_dim]` into `[heads, rows, head_dim]`.
+    pub fn head_major(&self, heads: usize, head_dim: usize) -> Result<TensorValue, AutogradError> {
+        let source = self.value();
+        if source.rank() != 2 {
+            return Err(AutogradError::Tensor(
+                mini_llm_tensor::TensorError::ExpectedRank {
+                    expected: 2,
+                    actual: source.rank(),
+                },
+            ));
+        }
+        let rows = source.shape()[0];
+        let width = source.shape()[1];
+        if width != heads * head_dim {
+            return Err(AutogradError::Tensor(
+                mini_llm_tensor::TensorError::ShapeMismatch {
+                    left: vec![rows, heads * head_dim],
+                    right: vec![rows, width],
+                },
+            ));
+        }
+        let mut data = vec![0.0f32; rows * width];
+        for row in 0..rows {
+            for head in 0..heads {
+                for dim in 0..head_dim {
+                    data[(head * rows + row) * head_dim + dim] =
+                        source.data()[row * width + head * head_dim + dim];
+                }
+            }
+        }
+        let value = Tensor::new(data, vec![heads, rows, head_dim])?;
+        let requires_grad = self.requires_grad() && !crate::no_grad::is_enabled();
+        let backward = requires_grad.then(|| {
+            Rc::new(move |grad: &Tensor| -> Result<Vec<Tensor>, AutogradError> {
+                let mut data = vec![0.0f32; rows * width];
+                for row in 0..rows {
+                    for head in 0..heads {
+                        for dim in 0..head_dim {
+                            data[row * width + head * head_dim + dim] =
+                                grad.data()[(head * rows + row) * head_dim + dim];
+                        }
+                    }
+                }
+                Ok(vec![Tensor::new(data, vec![rows, width])?])
+            }) as Rc<BackwardFn>
+        });
+        Ok(TensorValue::from_parts(
+            value,
+            requires_grad,
+            "head_major",
+            vec![self.clone()],
+            backward,
+        ))
+    }
+
+    /// Rearranges `[heads, rows, head_dim]` back into `[rows, heads * head_dim]`.
+    pub fn row_major(&self, heads: usize, head_dim: usize) -> Result<TensorValue, AutogradError> {
+        let source = self.value();
+        if source.rank() != 3 {
+            return Err(AutogradError::Tensor(
+                mini_llm_tensor::TensorError::ExpectedRank {
+                    expected: 3,
+                    actual: source.rank(),
+                },
+            ));
+        }
+        let (batch, rows, width) = (source.shape()[0], source.shape()[1], source.shape()[2]);
+        if batch != heads || width != head_dim {
+            return Err(AutogradError::Tensor(
+                mini_llm_tensor::TensorError::ShapeMismatch {
+                    left: vec![heads, rows, head_dim],
+                    right: source.shape().to_vec(),
+                },
+            ));
+        }
+        let mut data = vec![0.0f32; rows * heads * head_dim];
+        for row in 0..rows {
+            for head in 0..heads {
+                for dim in 0..head_dim {
+                    data[row * heads * head_dim + head * head_dim + dim] =
+                        source.data()[(head * rows + row) * head_dim + dim];
+                }
+            }
+        }
+        let value = Tensor::new(data, vec![rows, heads * head_dim])?;
+        let requires_grad = self.requires_grad() && !crate::no_grad::is_enabled();
+        let backward = requires_grad.then(|| {
+            Rc::new(move |grad: &Tensor| -> Result<Vec<Tensor>, AutogradError> {
+                let mut data = vec![0.0f32; rows * heads * head_dim];
+                for row in 0..rows {
+                    for head in 0..heads {
+                        for dim in 0..head_dim {
+                            data[(head * rows + row) * head_dim + dim] =
+                                grad.data()[row * heads * head_dim + head * head_dim + dim];
+                        }
+                    }
+                }
+                Ok(vec![Tensor::new(data, vec![heads, rows, head_dim])?])
+            }) as Rc<BackwardFn>
+        });
+        Ok(TensorValue::from_parts(
+            value,
+            requires_grad,
+            "row_major",
+            vec![self.clone()],
+            backward,
+        ))
+    }
 }
