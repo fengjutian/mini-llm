@@ -135,7 +135,8 @@ front of the server (nginx example in docs/SERVER.md).
 dispatches requests round-robin. The bundled zero-dependency client
 (`cargo run --release -p mini-llm-server --example loadtest -- ADDR 8 4 128`)
 measured 8.3k tokens/s with one worker and 24.3k tokens/s with four on this
-machine (8 concurrent clients, 32 requests, 128 tokens each).
+machine (8 concurrent clients, 32 requests, 128 tokens each). `POST /reload`
+(with `--api-key`) rolling-reloads every worker's checkpoint and optional LoRA.
 
 ### SafeTensors exchange
 

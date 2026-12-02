@@ -115,6 +115,21 @@ picking it up (a queue-full rejection is counted in `rejected` instead).
 while `tokens_per_second_60s` sums the tokens of requests completed in the last
 60 seconds and divides by 60, so it reads low for the first minute of a run.
 
+
+## Hot reload
+
+`POST /reload` replaces every worker's model in place and requires `--api-key`:
+
+```bash
+curl -X POST http://127.0.0.1:8080/reload \
+  -H 'content-type: application/json' -H 'x-api-key: secret' \
+  -d '{"checkpoint":"checkpoints/tiny-gpt.bin","lora":"checkpoints/tiny-gpt.lora.safetensors"}'
+```
+
+Workers reload one at a time; a failure stops the rollout and returns an error
+while the untouched workers keep serving. The body is optional (defaults to the
+server's original checkpoint), and the worker that is mid-request finishes it
+before reloading.
 ## SafeTensors exchange
 
 Export weights for inspection with Hugging Face-compatible SafeTensors tooling:

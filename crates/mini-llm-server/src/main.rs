@@ -25,7 +25,7 @@ const RATE_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct AppState {
-    jobs: Vec<mpsc::Sender<Job>>,
+    jobs: Vec<mpsc::Sender<WorkerMessage>>,
     ready: Arc<AtomicUsize>,
     workers: usize,
     metrics: Arc<Metrics>,
@@ -189,6 +189,17 @@ struct Job {
     queued_at: Instant,
 }
 
+/// What a worker can be asked to do.
+#[allow(dead_code)] // Reload is wired to /reload in the next step.
+enum WorkerMessage {
+    Job(Job),
+    Reload {
+        checkpoint: PathBuf,
+        lora: Option<PathBuf>,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct GenerateRequest {
     prompt: String,
@@ -334,6 +345,7 @@ async fn main() {
         .route("/health", get(health))
         .route("/metrics", get(metrics_view))
         .route("/generate", post(generate))
+        .route("/reload", post(reload))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -407,11 +419,11 @@ async fn generate(
     for offset in 0..state.jobs.len() {
         let index = (first + offset) % state.jobs.len();
         if state.jobs[index]
-            .try_send(Job {
+            .try_send(WorkerMessage::Job(Job {
                 request: request.clone(),
                 events: events.clone(),
                 queued_at: Instant::now(),
-            })
+            }))
             .is_ok()
         {
             accepted = true;
@@ -429,14 +441,14 @@ fn start_model_worker(
     checkpoint: PathBuf,
     lora: Option<PathBuf>,
     timeout_secs: u64,
-    mut jobs: mpsc::Receiver<Job>,
+    mut jobs: mpsc::Receiver<WorkerMessage>,
     ready: Arc<AtomicUsize>,
     metrics: Arc<Metrics>,
 ) {
     std::thread::Builder::new()
         .name("mini-llm-model".into())
         .spawn(move || {
-            let (mut model, tokenizer) = match mini_llm_train::load_checkpoint(&checkpoint) {
+            let (mut model, mut tokenizer) = match mini_llm_train::load_checkpoint(&checkpoint) {
                 Ok(loaded) => loaded,
                 Err(error) => {
                     eprintln!("cannot load {}: {error}", checkpoint.display());
@@ -466,7 +478,20 @@ fn start_model_worker(
                 println!("LoRA adapters: {} (rank {rank})", path.display());
             }
             ready.fetch_add(1, Ordering::Release);
-            while let Some(job) = jobs.blocking_recv() {
+            while let Some(message) = jobs.blocking_recv() {
+                let job = match message {
+                    WorkerMessage::Job(job) => job,
+                    WorkerMessage::Reload {
+                        checkpoint: path,
+                        lora,
+                        reply,
+                    } => {
+                        let result =
+                            reload_model(&path, lora.as_deref(), &mut model, &mut tokenizer);
+                        let _ = reply.send(result);
+                        continue;
+                    }
+                };
                 let started = Instant::now();
                 let queued_ms = started.saturating_duration_since(job.queued_at).as_millis() as u64;
                 let encoded = match tokenizer.encode(&job.request.prompt) {
@@ -588,6 +613,79 @@ async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+#[derive(Debug, Deserialize)]
+struct ReloadRequest {
+    #[serde(default)]
+    checkpoint: Option<String>,
+    #[serde(default)]
+    lora: Option<String>,
+}
+
+/// Replaces the worker's model in place; on error the old model is untouched.
+fn reload_model(
+    checkpoint: &std::path::Path,
+    lora: Option<&std::path::Path>,
+    model: &mut mini_llm_model::TinyGpt,
+    tokenizer: &mut mini_llm_data::Tokenizer,
+) -> Result<(), String> {
+    let (mut new_model, new_tokenizer) =
+        mini_llm_train::load_checkpoint(checkpoint).map_err(|error| error.to_string())?;
+    if let Some(path) = lora {
+        let (rank, scale) =
+            mini_llm_train::read_lora_metadata(path).map_err(|error| error.to_string())?;
+        let mut rng = Rng::new(7);
+        new_model = new_model
+            .with_lora(rank, scale * rank as f32, &mut rng)
+            .map_err(|error| error.to_string())?;
+        mini_llm_train::load_lora_adapters(path, &new_model).map_err(|error| error.to_string())?;
+    }
+    *model = new_model;
+    *tokenizer = new_tokenizer;
+    Ok(())
+}
+
+/// `POST /reload` — rolling reload of every worker; requires `--api-key`.
+async fn reload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    payload: Option<Json<ReloadRequest>>,
+) -> Result<StatusCode, StatusCode> {
+    let request = payload
+        .map(|Json(request)| request)
+        .unwrap_or(ReloadRequest {
+            checkpoint: None,
+            lora: None,
+        });
+    if state.api_key.is_none() || !authorized(state.api_key.as_deref(), &headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let checkpoint = PathBuf::from(
+        request
+            .checkpoint
+            .unwrap_or_else(|| "checkpoints/tiny-gpt.bin".to_string()),
+    );
+    let lora = request.lora.map(PathBuf::from);
+    for sender in &state.jobs {
+        let (reply, receiver) = std::sync::mpsc::channel();
+        sender
+            .send(WorkerMessage::Reload {
+                checkpoint: checkpoint.clone(),
+                lora: lora.clone(),
+                reply,
+            })
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let received = tokio::task::spawn_blocking(move || {
+            receiver.recv_timeout(std::time::Duration::from_secs(120))
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !matches!(received, Ok(Ok(()))) {
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    }
+    Ok(StatusCode::OK)
+}
 fn arguments() -> (
     SocketAddr,
     PathBuf,
@@ -750,5 +848,37 @@ mod limiter_tests {
         assert!(limiter.allow("a"));
         assert!(!limiter.allow("a"));
         assert!(limiter.allow("b"));
+    }
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::*;
+    use mini_llm_data::{CharTokenizer, Tokenizer};
+    use mini_llm_model::{ModelConfig, TinyGpt};
+
+    fn tiny_model() -> (TinyGpt, Tokenizer) {
+        let mut rng = Rng::new(1);
+        let model = TinyGpt::new(ModelConfig::modern(16), &mut rng).unwrap();
+        let tokenizer = Tokenizer::from(
+            CharTokenizer::from_characters((0..16).map(|i| char::from(b'a' + i as u8)).collect())
+                .unwrap(),
+        );
+        (model, tokenizer)
+    }
+
+    #[test]
+    fn reload_rejects_missing_checkpoint_and_keeps_model() {
+        let (mut model, mut tokenizer) = tiny_model();
+        let before = model.parameters().len();
+        let error = reload_model(
+            std::path::Path::new("checkpoints/missing.bin"),
+            None,
+            &mut model,
+            &mut tokenizer,
+        )
+        .unwrap_err();
+        assert!(!error.is_empty());
+        assert_eq!(model.parameters().len(), before);
     }
 }

@@ -94,6 +94,12 @@ pub fn run(arguments: &[String]) {
 
     let stream = arguments.iter().any(|argument| argument == "--stream");
     let int8 = arguments.iter().any(|argument| argument == "--int8");
+    let chat = arguments.iter().any(|argument| argument == "--chat");
+    let prompt = if chat {
+        format!("### User:\n{prompt}\n### Assistant:\n")
+    } else {
+        prompt.to_string()
+    };
     let mut stops: Vec<String> = Vec::new();
     let mut argument_index = 0;
     while argument_index < arguments.len() {
