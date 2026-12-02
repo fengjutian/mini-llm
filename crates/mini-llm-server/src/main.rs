@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,8 +25,9 @@ const RATE_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct AppState {
-    jobs: mpsc::Sender<Job>,
-    ready: Arc<AtomicBool>,
+    jobs: Vec<mpsc::Sender<Job>>,
+    ready: Arc<AtomicUsize>,
+    workers: usize,
     metrics: Arc<Metrics>,
     queue_capacity: usize,
     api_key: Option<String>,
@@ -188,7 +189,7 @@ struct Job {
     queued_at: Instant,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GenerateRequest {
     prompt: String,
     #[serde(default = "default_tokens")]
@@ -300,25 +301,32 @@ fn default_seed() -> u64 {
 
 #[tokio::main]
 async fn main() {
-    let (address, checkpoint, queue, lora, api_key, rate_limit, timeout_secs) = arguments();
-    let ready = Arc::new(AtomicBool::new(false));
+    let (address, checkpoint, queue, lora, api_key, rate_limit, timeout_secs, workers) =
+        arguments();
+    let workers = workers.max(1);
+    let ready = Arc::new(AtomicUsize::new(0));
     let metrics = Arc::new(Metrics::new());
-    let (jobs, receiver) = mpsc::channel(queue);
     let limiter = (rate_limit > 0).then(|| Arc::new(RateLimiter::new(rate_limit)));
-    start_model_worker(
-        checkpoint,
-        lora,
-        timeout_secs,
-        receiver,
-        ready.clone(),
-        metrics.clone(),
-    );
+    let mut jobs = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        let (sender, receiver) = mpsc::channel(queue);
+        jobs.push(sender);
+        start_model_worker(
+            checkpoint.clone(),
+            lora.clone(),
+            timeout_secs,
+            receiver,
+            ready.clone(),
+            metrics.clone(),
+        );
+    }
 
     let state = AppState {
         jobs,
         ready,
+        workers,
         metrics,
-        queue_capacity: queue,
+        queue_capacity: queue * workers,
         api_key,
         limiter,
     };
@@ -338,7 +346,7 @@ async fn main() {
 }
 
 async fn health(State(state): State<AppState>) -> (StatusCode, Json<Health<'static>>) {
-    if state.ready.load(Ordering::Acquire) {
+    if state.ready.load(Ordering::Acquire) >= state.workers {
         (StatusCode::OK, Json(Health { status: "ready" }))
     } else {
         (
@@ -349,11 +357,10 @@ async fn health(State(state): State<AppState>) -> (StatusCode, Json<Health<'stat
 }
 
 async fn metrics_view(State(state): State<AppState>) -> Json<MetricsSnapshot> {
-    Json(
-        state
-            .metrics
-            .snapshot(state.ready.load(Ordering::Acquire), state.queue_capacity),
-    )
+    Json(state.metrics.snapshot(
+        state.ready.load(Ordering::Acquire) >= state.workers,
+        state.queue_capacity,
+    ))
 }
 
 async fn generate(
@@ -381,7 +388,7 @@ async fn generate(
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
     }
-    if !state.ready.load(Ordering::Acquire) {
+    if state.ready.load(Ordering::Acquire) < state.workers {
         state.metrics.rejected.fetch_add(1, Ordering::Relaxed);
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
@@ -394,17 +401,27 @@ async fn generate(
         .metrics
         .generate_requests
         .fetch_add(1, Ordering::Relaxed);
-    state
-        .jobs
-        .try_send(Job {
-            request,
-            events,
-            queued_at: Instant::now(),
-        })
-        .map_err(|_| {
-            state.metrics.rejected.fetch_add(1, Ordering::Relaxed);
-            StatusCode::TOO_MANY_REQUESTS
-        })?;
+    static NEXT_WORKER: AtomicUsize = AtomicUsize::new(0);
+    let mut accepted = false;
+    let first = NEXT_WORKER.fetch_add(1, Ordering::Relaxed);
+    for offset in 0..state.jobs.len() {
+        let index = (first + offset) % state.jobs.len();
+        if state.jobs[index]
+            .try_send(Job {
+                request: request.clone(),
+                events: events.clone(),
+                queued_at: Instant::now(),
+            })
+            .is_ok()
+        {
+            accepted = true;
+            break;
+        }
+    }
+    if !accepted {
+        state.metrics.rejected.fetch_add(1, Ordering::Relaxed);
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
     Ok(Sse::new(ReceiverStream::new(stream)).keep_alive(KeepAlive::default()))
 }
 
@@ -413,7 +430,7 @@ fn start_model_worker(
     lora: Option<PathBuf>,
     timeout_secs: u64,
     mut jobs: mpsc::Receiver<Job>,
-    ready: Arc<AtomicBool>,
+    ready: Arc<AtomicUsize>,
     metrics: Arc<Metrics>,
 ) {
     std::thread::Builder::new()
@@ -448,7 +465,7 @@ fn start_model_worker(
                 }
                 println!("LoRA adapters: {} (rank {rank})", path.display());
             }
-            ready.store(true, Ordering::Release);
+            ready.fetch_add(1, Ordering::Release);
             while let Some(job) = jobs.blocking_recv() {
                 let started = Instant::now();
                 let queued_ms = started.saturating_duration_since(job.queued_at).as_millis() as u64;
@@ -579,6 +596,7 @@ fn arguments() -> (
     Option<String>,
     usize,
     u64,
+    usize,
 ) {
     let mut address = "127.0.0.1:8080".parse().unwrap();
     let mut checkpoint = PathBuf::from("checkpoints/tiny-gpt.bin");
@@ -587,6 +605,7 @@ fn arguments() -> (
     let mut api_key = None;
     let mut rate_limit = 0usize;
     let mut timeout_secs = 0u64;
+    let mut workers = 1usize;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut index = 0;
     while index < args.len() {
@@ -602,6 +621,13 @@ fn arguments() -> (
             "--lora" => lora = Some(args.get(index + 1).expect("--lora value").into()),
             "--api-key" => {
                 api_key = Some(args.get(index + 1).expect("--api-key value").to_string())
+            }
+            "--workers" => {
+                workers = args
+                    .get(index + 1)
+                    .expect("--workers value")
+                    .parse::<usize>()
+                    .expect("valid worker count")
             }
             "--timeout" => {
                 timeout_secs = args
@@ -637,6 +663,7 @@ fn arguments() -> (
         api_key,
         rate_limit,
         timeout_secs,
+        workers,
     )
 }
 

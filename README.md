@@ -120,14 +120,22 @@ curl -s http://127.0.0.1:8080/metrics
 ```
 
 `GET /health` reports `ready`/`loading`, `GET /metrics` the counters above, and
-`POST /generate` streams `event: token` frames until `event: done`. The CLI
+`POST /generate` streams `event: token` frames until `event: done` (true
+streaming: tokens are sent as they are sampled, and a dropped client stops
+generation). The CLI `serve` command stays as the dependency-free
+single-connection version.
 
 With `--api-key TOKEN`, `POST /generate` requires `x-api-key: TOKEN` (or
 `Authorization: Bearer TOKEN`) and returns 401 otherwise; `/health` and
 `/metrics` stay open. `--rate-limit N` allows N requests per minute per key
 (or `x-forwarded-for`) and returns 429 beyond it; TLS is expected to terminate in
 front of the server (nginx example in docs/SERVER.md).
-`serve` command stays as the dependency-free single-connection version.
+
+`--workers N` runs N independent model copies behind one HTTP front end and
+dispatches requests round-robin. The bundled zero-dependency client
+(`cargo run --release -p mini-llm-server --example loadtest -- ADDR 8 4 128`)
+measured 8.3k tokens/s with one worker and 24.3k tokens/s with four on this
+machine (8 concurrent clients, 32 requests, 128 tokens each).
 
 ### SafeTensors exchange
 
