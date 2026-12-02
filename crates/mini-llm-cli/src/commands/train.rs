@@ -42,6 +42,7 @@ pub fn run(arguments: &[String]) {
     let vocab_size = parse_vocab_size(arguments);
     let dropout = parse_dropout(arguments);
     let accumulation = parse_accumulation(arguments);
+    let batch = parse_usize(arguments, "--batch").unwrap_or(BATCH_SIZE).max(1);
     let steps = arguments
         .first()
         .and_then(|value| value.parse::<usize>().ok())
@@ -108,7 +109,7 @@ pub fn run(arguments: &[String]) {
 
     let config = TrainConfig {
         steps,
-        batch_size: BATCH_SIZE,
+        batch_size: batch,
         learning_rate: 3e-3,
         weight_decay: 0.01,
         seed: shape.seed,
@@ -122,7 +123,7 @@ pub fn run(arguments: &[String]) {
         .with_accumulation_steps(accumulation);
     println!(
         "  effective batch: {} windows ({} x {})",
-        BATCH_SIZE * accumulation,
+        batch * accumulation,
         BATCH_SIZE,
         accumulation
     );
@@ -313,7 +314,7 @@ fn print_model_summary(
         config.norm, config.position, config.feed_forward, config.num_experts
     );
     println!(
-        "  optimizer: AdamW | batch={BATCH_SIZE} | steps={steps} | warmup={WARMUP_STEPS} | clip={GRAD_CLIP} | dropout={:.2}",
+        "  optimizer: AdamW | batch={batch} | steps={steps} | warmup={WARMUP_STEPS} | clip={GRAD_CLIP} | dropout={:.2}",
         config.dropout
     );
     println!();
