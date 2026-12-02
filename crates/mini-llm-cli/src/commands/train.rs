@@ -105,6 +105,7 @@ pub fn run(arguments: &[String]) {
         &corpus_label,
         tokens.len(),
         steps,
+        batch,
     );
 
     let config = TrainConfig {
@@ -285,6 +286,7 @@ fn print_model_summary(
     corpus_label: &str,
     tokens: usize,
     steps: usize,
+    batch: usize,
 ) {
     let config = model.config();
     let tokenizer_kind = if tokenizer.as_bpe().is_some() {
@@ -365,4 +367,17 @@ fn save_state(
         save_training_checkpoint(path, model, tokenizer, state)
     };
     result.expect("save checkpoint");
+}
+
+fn parse_f32(arguments: &[String], name: &str) -> Option<f32> {
+    let prefix = format!("{name}=");
+    for (index, argument) in arguments.iter().enumerate() {
+        if argument == name {
+            return arguments.get(index + 1).and_then(|value| value.parse().ok());
+        }
+        if let Some(rest) = argument.strip_prefix(&prefix) {
+            return rest.parse().ok();
+        }
+    }
+    None
 }
