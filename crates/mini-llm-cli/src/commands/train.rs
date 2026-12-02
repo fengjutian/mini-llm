@@ -43,7 +43,9 @@ pub fn run(arguments: &[String]) {
     let dropout = parse_dropout(arguments);
     let accumulation = parse_accumulation(arguments);
     let learning_rate = parse_f32(arguments, "--lr").unwrap_or(3e-3);
-    let batch = parse_usize(arguments, "--batch").unwrap_or(BATCH_SIZE).max(1);
+    let batch = parse_usize(arguments, "--batch")
+        .unwrap_or(BATCH_SIZE)
+        .max(1);
     let steps = arguments
         .first()
         .and_then(|value| value.parse::<usize>().ok())
@@ -374,7 +376,9 @@ fn parse_f32(arguments: &[String], name: &str) -> Option<f32> {
     let prefix = format!("{name}=");
     for (index, argument) in arguments.iter().enumerate() {
         if argument == name {
-            return arguments.get(index + 1).and_then(|value| value.parse().ok());
+            return arguments
+                .get(index + 1)
+                .and_then(|value| value.parse().ok());
         }
         if let Some(rest) = argument.strip_prefix(&prefix) {
             return rest.parse().ok();

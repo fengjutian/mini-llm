@@ -221,6 +221,54 @@ counts on the identical corpus). Use BPE when generated text quality matters,
 and character level when the lesson is the tokenizer itself: 65 ids are trivial
 to print, inspect and hand-check.
 
+### A story-writing recipe that works
+
+Training on the full TinyStories validation split (22 MB) with BPE and batch 8
+reaches a usable story model in under an hour on CPU:
+
+```bash
+# 874k-parameter model (hidden 128, 3 layers, GQA 4), batch 8, block 128
+cargo run -p mini-llm-cli -- train 20000 --bpe --vocab 512 \
+  --hidden 128 --layers 3 --heads 8 --kv-heads 4 --block 128 \
+  --batch 8 --lr 0.003 --early-stop 3 \
+  --corpus datasets/tinystories-valid.txt \
+  --output checkpoints/demo-bpe-h128.bin
+
+# sample (repetition penalty keeps greedy from looping)
+cargo run -p mini-llm-cli -- generate "Once upon a time" 200 0.7 \
+  --repetition-penalty 1.1 --seed 2 --checkpoint checkpoints/demo-bpe-h128.bin
+```
+
+Measured: 873,856 parameters, best validation loss **2.396** at step 1,200,
+49 minutes wall time, and samples such as:
+
+```text
+Once upon a time, a big truck in the cat named Sally. She had a big rock.
+The dog saw Bob was bravely and sorry to his house. The bird said, "Thank you,
+Tim! Can you help me pack your ball more giant?"
+```
+
+Reference points on the same data: a 190k model reaches 2.566, lowering the
+learning rate to 1e-3 makes it worse (2.707), and 40k steps without early
+stopping overfits (validation climbs from 3.1 back to 6.7). `--batch` and
+`--lr` are the knobs that matter here; early stopping saves the best checkpoint.
+
+What this recipe still does not fix:
+
+- **Early stop fires around 1.2k steps**, so more steps at the current schedule do
+  not help by themselves; longer warmup or a lower peak learning rate is untested
+  here and may or may not move the plateau.
+- **Scaling up has diminishing returns and real cost.** `hidden 192 / 4 layers`
+  would be roughly 3–5× the compute of the 874k model, putting one run in the
+  multi-hour range, with no guarantee of a large loss drop.
+- **The text is still imperfect**: grammar slips (`was bravely and sorry`),
+  invented words (`guitart`), and greedy decoding loops without a repetition
+  penalty.
+- **Validation numbers are not comparable across tokenizers** (char-level 1.30 vs
+  BPE 2.37); compare bits per character instead.
+- The demo corpus is the 22 MB TinyStories validation split, so improvements may
+  not transfer to other domains.
+
 ## Autograd engine
 
 `crates/mini-llm-autograd` implements reverse-mode differentiation on top of the
