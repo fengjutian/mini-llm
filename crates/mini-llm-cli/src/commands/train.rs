@@ -42,6 +42,7 @@ pub fn run(arguments: &[String]) {
     let vocab_size = parse_vocab_size(arguments);
     let dropout = parse_dropout(arguments);
     let accumulation = parse_accumulation(arguments);
+    let learning_rate = parse_f32(arguments, "--lr").unwrap_or(3e-3);
     let batch = parse_usize(arguments, "--batch").unwrap_or(BATCH_SIZE).max(1);
     let steps = arguments
         .first()
@@ -111,7 +112,7 @@ pub fn run(arguments: &[String]) {
     let config = TrainConfig {
         steps,
         batch_size: batch,
-        learning_rate: 3e-3,
+        learning_rate,
         weight_decay: 0.01,
         seed: shape.seed,
     };
