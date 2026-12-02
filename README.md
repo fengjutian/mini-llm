@@ -110,7 +110,7 @@ events (`event: token` / `event: done`) and counters.
 
 ```bash
 cargo run -p mini-llm-server -- --addr 127.0.0.1:8080 \
-  --checkpoint checkpoints/tiny-gpt.bin --queue 32 [--lora PATH] [--api-key TOKEN]
+  --checkpoint checkpoints/tiny-gpt.bin --queue 32 [--lora PATH] [--api-key TOKEN] [--rate-limit N] [--timeout SECS]
 curl -s http://127.0.0.1:8080/metrics
 # {"uptime_seconds":13,"ready":true,"queue_capacity":32,"generate_requests":1,
 #  "tokens_generated":6,"errors":0,"rejected":0,
@@ -124,7 +124,9 @@ curl -s http://127.0.0.1:8080/metrics
 
 With `--api-key TOKEN`, `POST /generate` requires `x-api-key: TOKEN` (or
 `Authorization: Bearer TOKEN`) and returns 401 otherwise; `/health` and
-`/metrics` stay open.
+`/metrics` stay open. `--rate-limit N` allows N requests per minute per key
+(or `x-forwarded-for`) and returns 429 beyond it; TLS is expected to terminate in
+front of the server (nginx example in docs/SERVER.md).
 `serve` command stays as the dependency-free single-connection version.
 
 ### SafeTensors exchange

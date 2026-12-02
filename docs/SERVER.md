@@ -15,6 +15,33 @@ Authentication (optional): if the server started with `--api-key TOKEN`,
 `POST /generate` requires `x-api-key: TOKEN` or `Authorization: Bearer TOKEN`
 and returns HTTP 401 otherwise. `/health` and `/metrics` stay unauthenticated.
 
+Rate limiting: `--rate-limit N` allows `N` requests per minute per identity (the
+API key when set, otherwise the `x-forwarded-for` header), returning HTTP 429
+when the budget is exhausted.
+
+Timeouts: `--timeout SECS` stops a generation once the wall-clock budget is
+spent and finishes the stream with `event: error` / `data: timeout`; the
+partial tokens already sent stay valid, and errors is incremented.
+
+TLS is expected to terminate in front of the server:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name llm.example.com;
+    ssl_certificate     /etc/ssl/fullchain.pem;
+    ssl_certificate_key /etc/ssl/privkey.pem;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+}
+```
+
+`proxy_buffering off` keeps the SSE token stream unframed; the longer read
+timeout covers slow generations.
+
 Readiness:
 
 ```bash

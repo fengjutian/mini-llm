@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -30,6 +30,7 @@ struct AppState {
     metrics: Arc<Metrics>,
     queue_capacity: usize,
     api_key: Option<String>,
+    limiter: Option<Arc<RateLimiter>>,
 }
 
 #[derive(Default)]
@@ -205,6 +206,7 @@ struct GenerateRequest {
 }
 
 /// Index where the first stop sequence starts (generated tail only).
+#[allow(dead_code)]
 fn trim_at_stop(tokens: &[usize], prompt_len: usize, stops: &[Vec<usize>]) -> usize {
     let mut end = tokens.len();
     for stop in stops {
@@ -227,6 +229,43 @@ struct Health<'a> {
 }
 
 /// Accepts x-api-key: <key> or Authorization: Bearer <key>; no key means open.
+/// Per-identity request limiter: at most `limit` requests per `window`.
+struct RateLimiter {
+    limit: usize,
+    window: Duration,
+    hits: Mutex<HashMap<String, VecDeque<Instant>>>,
+}
+
+impl RateLimiter {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            window: Duration::from_secs(60),
+            hits: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// True when `identity` is under the limit; records the request either way.
+    fn allow(&self, identity: &str) -> bool {
+        let now = Instant::now();
+        let Ok(mut hits) = self.hits.lock() else {
+            return true;
+        };
+        let entry = hits.entry(identity.to_string()).or_default();
+        while let Some(oldest) = entry.front() {
+            if now.saturating_duration_since(*oldest) > self.window {
+                entry.pop_front();
+            } else {
+                break;
+            }
+        }
+        if entry.len() >= self.limit {
+            return false;
+        }
+        entry.push_back(now);
+        true
+    }
+}
 fn authorized(expected: Option<&str>, headers: &HeaderMap) -> bool {
     let Some(expected) = expected else {
         return true;
@@ -261,11 +300,19 @@ fn default_seed() -> u64 {
 
 #[tokio::main]
 async fn main() {
-    let (address, checkpoint, queue, lora, api_key) = arguments();
+    let (address, checkpoint, queue, lora, api_key, rate_limit, timeout_secs) = arguments();
     let ready = Arc::new(AtomicBool::new(false));
     let metrics = Arc::new(Metrics::new());
     let (jobs, receiver) = mpsc::channel(queue);
-    start_model_worker(checkpoint, lora, receiver, ready.clone(), metrics.clone());
+    let limiter = (rate_limit > 0).then(|| Arc::new(RateLimiter::new(rate_limit)));
+    start_model_worker(
+        checkpoint,
+        lora,
+        timeout_secs,
+        receiver,
+        ready.clone(),
+        metrics.clone(),
+    );
 
     let state = AppState {
         jobs,
@@ -273,6 +320,7 @@ async fn main() {
         metrics,
         queue_capacity: queue,
         api_key,
+        limiter,
     };
     let app = Router::new()
         .route("/health", get(health))
@@ -317,6 +365,22 @@ async fn generate(
         state.metrics.rejected.fetch_add(1, Ordering::Relaxed);
         return Err(StatusCode::UNAUTHORIZED);
     }
+    let identity = state
+        .api_key
+        .clone()
+        .or_else(|| {
+            headers
+                .get("x-forwarded-for")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "anonymous".to_string());
+    if let Some(limiter) = &state.limiter {
+        if !limiter.allow(&identity) {
+            state.metrics.rejected.fetch_add(1, Ordering::Relaxed);
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+    }
     if !state.ready.load(Ordering::Acquire) {
         state.metrics.rejected.fetch_add(1, Ordering::Relaxed);
         return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -347,6 +411,7 @@ async fn generate(
 fn start_model_worker(
     checkpoint: PathBuf,
     lora: Option<PathBuf>,
+    timeout_secs: u64,
     mut jobs: mpsc::Receiver<Job>,
     ready: Arc<AtomicBool>,
     metrics: Arc<Metrics>,
@@ -413,40 +478,80 @@ fn start_model_worker(
                     .filter_map(|stop| tokenizer.encode(stop).ok())
                     .filter(|tokens| !tokens.is_empty())
                     .collect();
+                let deadline =
+                    (timeout_secs > 0).then(|| Instant::now() + Duration::from_secs(timeout_secs));
+                let stop_limit = stop_sequences.iter().map(Vec::len).max().unwrap_or(0);
+                let mut timed_out = false;
+                let mut disconnected = false;
+                let mut pending: Vec<usize> = Vec::new();
+                let mut sent: u64 = 0;
                 let mut rng = Rng::new(job.request.seed);
-                let generated_tokens = if stop_sequences.is_empty() {
-                    model.generate_with(&encoded, job.request.tokens, sampling, &mut rng)
-                } else {
-                    model.generate_with_stops(
-                        &encoded,
-                        job.request.tokens,
-                        sampling,
-                        &mut rng,
-                        &stop_sequences,
-                    )
-                };
-                match generated_tokens {
-                    Ok(tokens) => {
-                        let end = trim_at_stop(&tokens, encoded.len(), &stop_sequences);
-                        let tokens = &tokens[..end];
-                        let generated = (tokens.len() - encoded.len()) as u64;
-                        metrics
-                            .tokens_generated
-                            .fetch_add(generated, Ordering::Relaxed);
-                        metrics.record_tokens(generated);
-                        for token in &tokens[encoded.len()..] {
-                            let text = tokenizer.decode(&[*token]).unwrap_or_default();
+                let result = model.generate_streaming(
+                    &encoded,
+                    job.request.tokens,
+                    sampling,
+                    &mut rng,
+                    &stop_sequences,
+                    |token| {
+                        if let Some(deadline) = deadline {
+                            if Instant::now() >= deadline {
+                                timed_out = true;
+                                return false;
+                            }
+                        }
+                        pending.push(token);
+                        if let Some(index) = stop_sequences
+                            .iter()
+                            .position(|stop| pending.ends_with(stop))
+                        {
+                            let stop_len = stop_sequences[index].len();
+                            pending.truncate(pending.len() - stop_len);
+                            return false;
+                        }
+                        while pending.len() > stop_limit {
+                            let token = pending.remove(0);
+                            let text = tokenizer.decode(&[token]).unwrap_or_default();
                             if job
                                 .events
                                 .blocking_send(Ok(Event::default().event("token").data(text)))
                                 .is_err()
                             {
-                                break;
+                                disconnected = true;
+                                return false;
                             }
+                            sent += 1;
                         }
-                        let _ = job
+                        true
+                    },
+                );
+                if !disconnected {
+                    for token in pending.drain(..) {
+                        let text = tokenizer.decode(&[token]).unwrap_or_default();
+                        if job
                             .events
-                            .blocking_send(Ok(Event::default().event("done").data("{}")));
+                            .blocking_send(Ok(Event::default().event("token").data(text)))
+                            .is_err()
+                        {
+                            disconnected = true;
+                            break;
+                        }
+                        sent += 1;
+                    }
+                }
+                metrics.tokens_generated.fetch_add(sent, Ordering::Relaxed);
+                metrics.record_tokens(sent);
+                match result {
+                    Ok(_) => {
+                        if timed_out {
+                            metrics.errors.fetch_add(1, Ordering::Relaxed);
+                            let _ = job
+                                .events
+                                .blocking_send(Ok(Event::default().event("error").data("timeout")));
+                        } else if !disconnected {
+                            let _ = job
+                                .events
+                                .blocking_send(Ok(Event::default().event("done").data("{}")));
+                        }
                     }
                     Err(error) => {
                         metrics.errors.fetch_add(1, Ordering::Relaxed);
@@ -466,12 +571,22 @@ async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-fn arguments() -> (SocketAddr, PathBuf, usize, Option<PathBuf>, Option<String>) {
+fn arguments() -> (
+    SocketAddr,
+    PathBuf,
+    usize,
+    Option<PathBuf>,
+    Option<String>,
+    usize,
+    u64,
+) {
     let mut address = "127.0.0.1:8080".parse().unwrap();
     let mut checkpoint = PathBuf::from("checkpoints/tiny-gpt.bin");
     let mut queue = DEFAULT_QUEUE;
     let mut lora = None;
     let mut api_key = None;
+    let mut rate_limit = 0usize;
+    let mut timeout_secs = 0u64;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut index = 0;
     while index < args.len() {
@@ -488,6 +603,20 @@ fn arguments() -> (SocketAddr, PathBuf, usize, Option<PathBuf>, Option<String>) 
             "--api-key" => {
                 api_key = Some(args.get(index + 1).expect("--api-key value").to_string())
             }
+            "--timeout" => {
+                timeout_secs = args
+                    .get(index + 1)
+                    .expect("--timeout value")
+                    .parse::<u64>()
+                    .expect("valid timeout")
+            }
+            "--rate-limit" => {
+                rate_limit = args
+                    .get(index + 1)
+                    .expect("--rate-limit value")
+                    .parse::<usize>()
+                    .expect("valid rate limit")
+            }
             "--queue" => {
                 queue = args
                     .get(index + 1)
@@ -500,7 +629,15 @@ fn arguments() -> (SocketAddr, PathBuf, usize, Option<PathBuf>, Option<String>) 
         }
         index += 2;
     }
-    (address, checkpoint, queue, lora, api_key)
+    (
+        address,
+        checkpoint,
+        queue,
+        lora,
+        api_key,
+        rate_limit,
+        timeout_secs,
+    )
 }
 
 #[cfg(test)]
@@ -572,5 +709,19 @@ mod auth_tests {
         headers.remove("x-api-key");
         headers.insert("authorization", HeaderValue::from_static("Bearer secret"));
         assert!(authorized(Some("secret"), &headers));
+    }
+}
+
+#[cfg(test)]
+mod limiter_tests {
+    use super::*;
+
+    #[test]
+    fn limiter_enforces_the_budget_per_identity() {
+        let limiter = RateLimiter::new(2);
+        assert!(limiter.allow("a"));
+        assert!(limiter.allow("a"));
+        assert!(!limiter.allow("a"));
+        assert!(limiter.allow("b"));
     }
 }

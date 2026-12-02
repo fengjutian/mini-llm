@@ -228,7 +228,14 @@ SFT 语料仅用于展示掩码机制。
 - [x] Fused attention (`fused_attention`): Q·Kᵀ + scale + mask + softmax + P·V in
   one graph node with analytic backward; `masked_softmax_rows` covers traced reads;
   `cargo bench -p mini-llm-autograd --bench attention` compares both paths
-- [x] Async `mini-llm-server` (axum/tokio): bounded queue, SSE tokens, `/metrics`
+- [x] Async `mini-llm-server` (axum/tokio): bounded queue, true streaming SSE,
+  `/metrics` (latency / queue wait / throughput), optional `--api-key`,
+  `--rate-limit N` (429), `--timeout SECS`, disconnect cancellation
+- [x] Decode fast path: direct dot + fused output projection (~29%), AVX2 dot
+  (~9%), optional `generate --int8` weights (memory-only; decode measured slower)
+- [x] 3-D batched kernels (`matmul_batched`, `softmax_rows_batched`, `head_major`,
+  `expand_kv`) with analytic backward; batched attention measured slower at the
+  current model size, kept as experimental API
 
 实现拆分：
 
