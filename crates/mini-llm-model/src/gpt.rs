@@ -1046,3 +1046,17 @@ mod penalty_tests {
         assert_eq!(adjusted.data(), logits.data());
     }
 }
+
+impl TinyGpt {
+    /// Resets every LoRA `B` matrix to zero, so the adapters become an identity
+    /// update and the model behaves like its frozen base again.
+    pub fn clear_lora(&self) -> Result<(), ModelError> {
+        for (name, value) in self.lora_adapters() {
+            if name.ends_with("lora_B") {
+                let shape = value.value().shape().to_vec();
+                value.set_value(mini_llm_tensor::Tensor::zeros(shape)?)?;
+            }
+        }
+        Ok(())
+    }
+}

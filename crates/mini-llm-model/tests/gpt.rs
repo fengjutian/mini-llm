@@ -665,3 +665,28 @@ fn streaming_callback_receives_tokens_and_can_stop() {
     assert_eq!(tokens.len(), prompt.len() + 3);
     assert_eq!(seen, tokens[prompt.len()..]);
 }
+
+#[test]
+fn clear_lora_returns_to_the_base_output() {
+    let mut rng = Rng::new(3);
+    let base = TinyGpt::new(ModelConfig::modern(16), &mut rng).unwrap();
+    let tokens = [1usize, 2, 3];
+    let expected = base.forward(&tokens, 1).unwrap().value().data().to_vec();
+    let lora = base.with_lora(2, 4.0, &mut rng).unwrap();
+    for (name, value) in lora.lora_adapters() {
+        if name.ends_with("lora_B") {
+            let shape = value.value().shape().to_vec();
+            let data: Vec<f32> = (0..value.value().data().len())
+                .map(|i| (i as f32 * 0.01).sin() * 0.1)
+                .collect();
+            value
+                .set_value(mini_llm_tensor::Tensor::new(data, shape).unwrap())
+                .unwrap();
+        }
+    }
+    lora.clear_lora().unwrap();
+    let actual = lora.forward(&tokens, 1).unwrap().value().data().to_vec();
+    for (expected, actual) in expected.iter().zip(&actual) {
+        assert!((expected - actual).abs() < 1e-5, "{expected} vs {actual}");
+    }
+}
