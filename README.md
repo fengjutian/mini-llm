@@ -121,6 +121,10 @@ curl -s http://127.0.0.1:8080/metrics
 
 `GET /health` reports `ready`/`loading`, `GET /metrics` the counters above, and
 `POST /generate` streams `event: token` frames until `event: done`. The CLI
+
+With `--api-key TOKEN`, `POST /generate` requires `x-api-key: TOKEN` (or
+`Authorization: Bearer TOKEN`) and returns 401 otherwise; `/health` and
+`/metrics` stay open.
 `serve` command stays as the dependency-free single-connection version.
 
 ### SafeTensors exchange
