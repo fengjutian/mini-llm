@@ -625,6 +625,39 @@ impl CausalSelfAttention {
     }
 }
 
+impl AttentionCache {
+    /// Drops the oldest `count` cached positions from every row and head.
+    ///
+    /// RoPE stores absolute rotations, so the remaining keys stay valid: only the
+    /// relative offsets matter during attention.
+    pub fn evict_front(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        for row in 0..self.batch {
+            for head in 0..self.keys[row].len() {
+                evict_tensor_front(&mut self.keys[row][head], count);
+                evict_tensor_front(&mut self.values[row][head], count);
+            }
+            let drop = count.min(self.real[row].len());
+            self.real[row].drain(0..drop);
+        }
+    }
+}
+
+fn evict_tensor_front(tensor: &mut Tensor, count: usize) {
+    let rows = tensor.shape()[0];
+    let cols = tensor.shape()[1];
+    let drop = count.min(rows);
+    if drop == 0 {
+        return;
+    }
+    let data = tensor.data()[drop * cols..].to_vec();
+    if let Ok(trimmed) = Tensor::new(data, vec![rows - drop, cols]) {
+        *tensor = trimmed;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

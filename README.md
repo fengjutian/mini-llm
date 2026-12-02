@@ -415,6 +415,13 @@ encoded stop appears in the generated tail, and the stop tokens are not returned
 For example `generate "ROMEO:" 120 0 --stop "the"` returns just the prefix before
 the first `the`.
 
+Long generations slide: once the KV cache exceeds `max_seq_len`, the oldest
+positions are evicted (`AttentionCache::evict_front`), which keeps cached
+generation numerically identical to recomputing the window. Before that fix,
+cached decoding kept growing the context and drifted into unreadable text past
+the trained block size. `--uncached` runs the reference path (recompute the
+whole window every step) for comparison; it is slower but useful when debugging.
+
 `--batch N` also honours `--stop`; that path reuses the cached batch generator,
 which trims each row after generation instead of stopping a row early, because
 all rows share one batched forward pass. The model API mirrors this:

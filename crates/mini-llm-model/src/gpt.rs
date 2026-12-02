@@ -560,6 +560,11 @@ impl TinyGpt {
                 break;
             }
             logits = self.step_token(next, tokens.len() - 1, &mut caches)?;
+            if tokens.len() > self.config.max_seq_len {
+                for cache in &mut caches {
+                    cache.attention.evict_front(1);
+                }
+            }
         }
         Ok(tokens)
     }
@@ -1024,6 +1029,20 @@ impl TinyGpt {
     }
 }
 
+impl TinyGpt {
+    /// Resets every LoRA `B` matrix to zero, so the adapters become an identity
+    /// update and the model behaves like its frozen base again.
+    pub fn clear_lora(&self) -> Result<(), ModelError> {
+        for (name, value) in self.lora_adapters() {
+            if name.ends_with("lora_B") {
+                let shape = value.value().shape().to_vec();
+                value.set_value(mini_llm_tensor::Tensor::zeros(shape)?)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod penalty_tests {
     use super::*;
@@ -1044,19 +1063,5 @@ mod penalty_tests {
         let logits = TensorValue::constant(vec![1.0, 2.0], vec![1, 2]).unwrap();
         let adjusted = penalize_repeats(&logits, &[0], 2, 1.0);
         assert_eq!(adjusted.data(), logits.data());
-    }
-}
-
-impl TinyGpt {
-    /// Resets every LoRA `B` matrix to zero, so the adapters become an identity
-    /// update and the model behaves like its frozen base again.
-    pub fn clear_lora(&self) -> Result<(), ModelError> {
-        for (name, value) in self.lora_adapters() {
-            if name.ends_with("lora_B") {
-                let shape = value.value().shape().to_vec();
-                value.set_value(mini_llm_tensor::Tensor::zeros(shape)?)?;
-            }
-        }
-        Ok(())
     }
 }
