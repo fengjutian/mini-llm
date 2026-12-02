@@ -101,3 +101,46 @@ unsafe fn axpy_avx2(destination: &mut [f32], scale: f32, source: &[f32]) {
         index += 1;
     }
 }
+
+/// Integer dot product of two i8 slices, accumulated in i32.
+pub fn dot_i8(left: &[i8], right: &[i8]) -> i32 {
+    assert_eq!(left.len(), right.len(), "dot_i8 length mismatch");
+    #[cfg(target_arch = "x86_64")]
+    {
+        if avx2_fma_available() {
+            // SAFETY: bounds are checked by the loop and AVX2 is available.
+            return unsafe { dot_i8_avx2(left, right) };
+        }
+    }
+    left.iter()
+        .zip(right)
+        .map(|(a, b)| *a as i32 * *b as i32)
+        .sum()
+}
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dot_i8_avx2(left: &[i8], right: &[i8]) -> i32 {
+    use std::arch::x86_64::{
+        __m128i, __m256i, _mm256_add_epi32, _mm256_cvtepi8_epi16, _mm256_madd_epi16,
+        _mm256_setzero_si256, _mm256_storeu_si256, _mm_loadu_si128,
+    };
+
+    let mut accumulator = _mm256_setzero_si256();
+    let mut index = 0;
+    while index + 16 <= left.len() {
+        let a = _mm_loadu_si128(left.as_ptr().add(index) as *const __m128i);
+        let b = _mm_loadu_si128(right.as_ptr().add(index) as *const __m128i);
+        let widened_a = _mm256_cvtepi8_epi16(a);
+        let widened_b = _mm256_cvtepi8_epi16(b);
+        accumulator = _mm256_add_epi32(accumulator, _mm256_madd_epi16(widened_a, widened_b));
+        index += 16;
+    }
+    let mut lanes = [0i32; 8];
+    _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, accumulator);
+    let mut sum: i32 = lanes.iter().sum();
+    while index < left.len() {
+        sum += left[index] as i32 * right[index] as i32;
+        index += 1;
+    }
+    sum
+}

@@ -385,6 +385,8 @@ rows). They are recorded so the same ground is not covered twice:
 | batched attention over heads | 26.5 vs 7.8 ms/step — slower | no, experimental API |
 | direct head-major projection write | 1.08 ms vs 70.8 µs — 15× slower | no, experimental API |
 | SIMD axpy for the output projection | 3.32 vs 3.09 ms — slower | no, kernel kept for experiments |
+| int8 weights (Q8Matrix) | payload 4× smaller, error ≤ scale/2 | primitives kept |
+| int8 matvec (scalar → AVX2) | 2.11 → 0.96 µs at 64×64, parity with f32 (0.96 µs) at 4× smaller weights | kernel kept |
 
 The batched attention numbers come from temporarily switching the default path;
 both variants produced the same loss (2.2941), so the gap is pure overhead from

@@ -74,3 +74,31 @@ impl Q8Matrix {
         self.scales[row]
     }
 }
+
+impl Q8Matrix {
+    /// `y = x · Wᵀ` with both sides int8: the input row is quantized with its own
+    /// scale, products accumulate in `i32`, and each output is scaled back by
+    /// `scale_x * scale_w[row]`.
+    pub fn matvec(&self, input: &[f32]) -> Result<Vec<f32>, TensorError> {
+        if input.len() != self.cols {
+            return Err(TensorError::MatMulShapeMismatch {
+                left: vec![1, input.len()],
+                right: vec![self.cols, self.cols],
+            });
+        }
+        let max = input.iter().fold(0.0f32, |max, value| max.max(value.abs()));
+        let input_scale = if max == 0.0 { 1.0 } else { max / 127.0 };
+        let quantized: Vec<i8> = input
+            .iter()
+            .map(|value| (value / input_scale).round().clamp(-127.0, 127.0) as i8)
+            .collect();
+
+        let mut output = Vec::with_capacity(self.rows);
+        for row in 0..self.rows {
+            let start = row * self.cols;
+            let accumulator = crate::simd::dot_i8(&quantized, &self.data[start..start + self.cols]);
+            output.push(accumulator as f32 * input_scale * self.scales[row]);
+        }
+        Ok(output)
+    }
+}

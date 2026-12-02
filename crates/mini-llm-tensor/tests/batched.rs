@@ -154,3 +154,54 @@ fn q8_zero_rows_do_not_divide_by_zero() {
     let quantized = mini_llm_tensor::Q8Matrix::quantize(&tensor).unwrap();
     assert_eq!(quantized.dequantize().data(), &[0.0, 0.0, 1.0, -1.0]);
 }
+
+#[test]
+fn q8_matvec_tracks_the_f32_product() {
+    let (rows, cols) = (16usize, 32usize);
+    let weights: Vec<f32> = (0..rows * cols)
+        .map(|i| ((i as f32 * 0.017).sin()) * 0.8)
+        .collect();
+    let input: Vec<f32> = (0..cols).map(|i| (i as f32 * 0.11).cos()).collect();
+    let tensor = Tensor::from_2d(rows, cols, weights.clone()).unwrap();
+    let quantized = mini_llm_tensor::Q8Matrix::quantize(&tensor).unwrap();
+    let q8 = quantized.matvec(&input).unwrap();
+
+    // Reference: x [1, cols] @ Wᵀ [cols, rows].
+    let mut transposed = vec![0.0f32; rows * cols];
+    for row in 0..rows {
+        for col in 0..cols {
+            transposed[col * rows + row] = weights[row * cols + col];
+        }
+    }
+    let weight_t = Tensor::from_2d(cols, rows, transposed).unwrap();
+    let reference = Tensor::from_2d(1, cols, input.clone())
+        .unwrap()
+        .matmul(&weight_t)
+        .unwrap();
+
+    for (index, (actual, expected)) in q8.iter().zip(reference.data()).enumerate() {
+        let tolerance = 5e-2 * (1.0 + expected.abs());
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "index {index}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn simd_i8_dot_matches_scalar() {
+    for len in 1..=65usize {
+        let left: Vec<i8> = (0..len).map(|i| ((i as i32 * 7) % 31 - 15) as i8).collect();
+        let right: Vec<i8> = (0..len).map(|i| ((i as i32 * 5) % 29 - 14) as i8).collect();
+        let expected: i32 = left
+            .iter()
+            .zip(&right)
+            .map(|(a, b)| *a as i32 * *b as i32)
+            .sum();
+        assert_eq!(
+            mini_llm_tensor::dot_i8(&left, &right),
+            expected,
+            "len {len}"
+        );
+    }
+}

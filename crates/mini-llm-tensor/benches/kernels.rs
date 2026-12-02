@@ -186,12 +186,43 @@ fn simd_dot(c: &mut Criterion) {
         });
     }
 }
+
+fn q8_matvec(c: &mut Criterion) {
+    let (rows, cols) = (64usize, 64usize);
+    let weights: Vec<f32> = (0..rows * cols)
+        .map(|i| ((i as f32 * 0.017).sin()) * 0.8)
+        .collect();
+    let input: Vec<f32> = (0..cols).map(|i| (i as f32 * 0.11).cos()).collect();
+    let tensor = Tensor::from_2d(rows, cols, weights.clone()).unwrap();
+    let quantized = mini_llm_tensor::Q8Matrix::quantize(&tensor).unwrap();
+    c.bench_function("q8_matvec/64x64", |b| {
+        b.iter(|| quantized.matvec(black_box(&input)).unwrap())
+    });
+
+    let mut transposed = vec![0.0f32; rows * cols];
+    for row in 0..rows {
+        for col in 0..cols {
+            transposed[col * rows + row] = weights[row * cols + col];
+        }
+    }
+    let weight_t = Tensor::from_2d(cols, rows, transposed).unwrap();
+    let input_tensor = Tensor::from_2d(1, cols, input.clone()).unwrap();
+    c.bench_function("f32_matvec/64x64", |b| {
+        b.iter(|| {
+            black_box(&input_tensor)
+                .matmul(black_box(&weight_t))
+                .unwrap()
+        })
+    });
+}
+
 criterion_group!(
     kernels,
     matmul,
     batched_matmul,
     affine_head_major,
     simd_dot,
+    q8_matvec,
     softmax,
     softmax_large,
     elementwise,
