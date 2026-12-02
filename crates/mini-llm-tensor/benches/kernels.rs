@@ -130,10 +130,68 @@ fn batched_matmul(c: &mut Criterion) {
         });
     }
 }
+fn affine_head_major(c: &mut Criterion) {
+    let (rows, k, hidden, heads) = (96usize, 64usize, 64usize, 4usize);
+    let input = Tensor::from_2d(
+        rows,
+        k,
+        (0..rows * k).map(|i| (i as f32 * 0.01).sin()).collect(),
+    )
+    .unwrap();
+    let weight = Tensor::from_2d(
+        k,
+        hidden,
+        (0..k * hidden).map(|i| (i as f32 * 0.013).cos()).collect(),
+    )
+    .unwrap();
+    let bias = Tensor::new(vec![0.01; hidden], vec![hidden]).unwrap();
+
+    c.bench_function("affine_head_major/fused", |b| {
+        b.iter(|| {
+            black_box(&input)
+                .matmul_add_bias_head_major(black_box(&weight), black_box(&bias), heads)
+                .unwrap()
+        })
+    });
+
+    let head_dim = hidden / heads;
+    c.bench_function("affine_head_major/project_then_permute", |b| {
+        b.iter(|| {
+            let row_major = black_box(&input)
+                .matmul_add_bias(black_box(&weight), black_box(&bias))
+                .unwrap();
+            let mut data = vec![0.0f32; rows * hidden];
+            for row in 0..rows {
+                for head in 0..heads {
+                    for dim in 0..head_dim {
+                        data[(head * rows + row) * head_dim + dim] =
+                            row_major.data()[row * hidden + head * head_dim + dim];
+                    }
+                }
+            }
+            Tensor::new(data, vec![heads, rows, head_dim]).unwrap()
+        })
+    });
+}
+
+fn simd_dot(c: &mut Criterion) {
+    for len in [16usize, 256usize] {
+        let left: Vec<f32> = (0..len).map(|i| (i as f32 * 0.37).sin()).collect();
+        let right: Vec<f32> = (0..len).map(|i| (i as f32 * 0.11).cos()).collect();
+        c.bench_function(&format!("simd_dot/{len}"), |b| {
+            b.iter(|| mini_llm_tensor::dot_f32(black_box(&left), black_box(&right)))
+        });
+        c.bench_function(&format!("simd_dot_scalar/{len}"), |b| {
+            b.iter(|| mini_llm_tensor::dot_f32_scalar(black_box(&left), black_box(&right)))
+        });
+    }
+}
 criterion_group!(
     kernels,
     matmul,
     batched_matmul,
+    affine_head_major,
+    simd_dot,
     softmax,
     softmax_large,
     elementwise,

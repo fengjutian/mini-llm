@@ -292,6 +292,43 @@ impl Tensor {
         Self::new(data, vec![batch, m, n])
     }
 
+    /// `self @ weight + bias` with the result written head-major as
+    /// `[heads, rows, hidden / heads]` in one pass (no `head_major` copy).
+    pub fn matmul_add_bias_head_major(
+        &self,
+        weight: &Self,
+        bias: &Self,
+        heads: usize,
+    ) -> Result<Self, TensorError> {
+        if self.rank() != 2 || weight.rank() != 2 {
+            return Err(TensorError::ExpectedRank {
+                expected: 2,
+                actual: self.rank().max(weight.rank()),
+            });
+        }
+        let (rows, k) = (self.shape[0], self.shape[1]);
+        let (weight_k, hidden) = (weight.shape[0], weight.shape[1]);
+        if k != weight_k || heads == 0 || hidden % heads != 0 || bias.data.len() != hidden {
+            return Err(TensorError::MatMulShapeMismatch {
+                left: self.shape.clone(),
+                right: weight.shape.clone(),
+            });
+        }
+        let head_dim = hidden / heads;
+        let mut data = vec![0.0f32; rows * hidden];
+        multiply_head_major_into(
+            self.data.as_slice(),
+            weight.data.as_slice(),
+            bias.data.as_slice(),
+            rows,
+            k,
+            hidden,
+            head_dim,
+            &mut data,
+        );
+        Self::new(data, vec![heads, rows, head_dim])
+    }
+
     /// Swaps the last two axes of a `[B, M, N]` tensor, giving `[B, N, M]`.
     pub fn transpose_batched(&self) -> Result<Self, TensorError> {
         if self.rank() != 3 {
@@ -365,6 +402,37 @@ fn multiply_into(left: &[f32], right: &[f32], m: usize, k: usize, n: usize, outp
             for (output, weight) in output_row.iter_mut().zip(right_row) {
                 *output += value * weight;
             }
+        }
+    }
+}
+
+/// Fused affine with a head-major output: `[rows, k] x [k, hidden] + bias` written
+/// as `[heads, rows, hidden / heads]`, so callers skip a separate `head_major` copy.
+#[allow(clippy::too_many_arguments)]
+fn multiply_head_major_into(
+    input: &[f32],
+    weight: &[f32],
+    bias: &[f32],
+    rows: usize,
+    k: usize,
+    hidden: usize,
+    head_dim: usize,
+    output: &mut [f32],
+) {
+    for row in 0..rows {
+        let input_row = &input[row * k..(row + 1) * k];
+        for (inner, value) in input_row.iter().enumerate() {
+            let weight_row = &weight[inner * hidden..(inner + 1) * hidden];
+            for (output_index, weight) in weight_row.iter().enumerate() {
+                let head = output_index / head_dim;
+                let dim = output_index % head_dim;
+                output[(head * rows + row) * head_dim + dim] += value * weight;
+            }
+        }
+        for (output_index, bias) in bias.iter().enumerate() {
+            let head = output_index / head_dim;
+            let dim = output_index % head_dim;
+            output[(head * rows + row) * head_dim + dim] += bias;
         }
     }
 }

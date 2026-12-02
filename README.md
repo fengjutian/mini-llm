@@ -365,6 +365,32 @@ the regular autograd nodes. The autograd path is still used whenever gradients a
 enabled. An A/B run of the benchmark with the fast path disabled measured 3.6–3.8 ms
 for the same 32 tokens, so the fast path is worth roughly 25–30%.
 
+The per-position dot product (`q · k`) uses an AVX2 + FMA kernel when the CPU
+reports both features, with a portable scalar fallback; the choice is cached after
+the first call. A/B measurement: 3.47 ms versus 3.82 ms for 32 decoded tokens
+(about 9%), and `cargo bench -p mini-llm-tensor --bench kernels -- simd_dot` shows
+1.4× at head_dim 16 and ~4.9× at length 256.
+
+### Measured experiments, including the ones that lost
+
+Numbers below are from this machine (hidden 64, 2 layers, block 48 for the training
+rows). They are recorded so the same ground is not covered twice:
+
+| change | measurement | kept? |
+| --- | --- | --- |
+| fused attention node (`fused_attention`) | 6 vs 11 graph nodes; 348.6 vs 375.7 µs at seq 64 | yes |
+| decode fast path (direct dot + fused projection) | 3.67 → 2.61 ms for 32 tokens (~29%) | yes |
+| AVX2 + FMA dot product | 3.82 → 3.47 ms for 32 tokens (~9%); 1.4–4.9× on the kernel | yes |
+| zero-copy + rayon `matmul_batched` | 2.7× at `8×1×64×64`, 1.67× at `8×32×64×64` | primitives kept |
+| batched attention over heads | 26.5 vs 7.8 ms/step — slower | no, experimental API |
+| direct head-major projection write | 1.08 ms vs 70.8 µs — 15× slower | no, experimental API |
+| SIMD axpy for the output projection | 3.32 vs 3.09 ms — slower | no, kernel kept for experiments |
+
+The batched attention numbers come from temporarily switching the default path;
+both variants produced the same loss (2.2941), so the gap is pure overhead from
+layout copies and 3-D broadcast/softmax backward. The model keeps the per-head
+loop; `forward_batched` remains available for larger shapes.
+
 Both `generate` and `POST /generate` accept stop sequences (`--stop TEXT`,
 repeatable, or `"stop": ["..."]` in the request): generation ends as soon as the
 encoded stop appears in the generated tail, and the stop tokens are not returned.

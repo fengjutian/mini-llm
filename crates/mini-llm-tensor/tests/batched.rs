@@ -63,3 +63,94 @@ fn batched_softmax_matches_per_slice_softmax() {
         assert_eq!(&batched.data()[start..start + rows * cols], expected.data());
     }
 }
+
+#[test]
+fn head_major_projection_matches_projection_then_permute() {
+    let (rows, k, hidden, heads) = (3usize, 4usize, 6usize, 3usize);
+    let input = Tensor::from_2d(rows, k, values(rows * k, 0)).unwrap();
+    let weight = Tensor::from_2d(k, hidden, values(k * hidden, 5)).unwrap();
+    let bias = Tensor::new(values(hidden, 9), vec![hidden]).unwrap();
+
+    let fused = input
+        .matmul_add_bias_head_major(&weight, &bias, heads)
+        .unwrap();
+    assert_eq!(fused.shape(), [heads, rows, hidden / heads]);
+
+    let row_major = input.matmul_add_bias(&weight, &bias).unwrap();
+    let head_dim = hidden / heads;
+    for head in 0..heads {
+        for row in 0..rows {
+            for dim in 0..head_dim {
+                assert_eq!(
+                    fused.data()[(head * rows + row) * head_dim + dim],
+                    row_major.data()[row * hidden + head * head_dim + dim]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn simd_dot_matches_scalar() {
+    for len in 1..=65usize {
+        let left: Vec<f32> = (0..len).map(|i| (i as f32 * 0.37).sin()).collect();
+        let right: Vec<f32> = (0..len).map(|i| (i as f32 * 0.11).cos()).collect();
+        let fast = mini_llm_tensor::dot_f32(&left, &right);
+        let scalar = mini_llm_tensor::dot_f32_scalar(&left, &right);
+        assert!(
+            (fast - scalar).abs() <= 1e-4 * (1.0 + scalar.abs()),
+            "len {len}: simd {fast} scalar {scalar}"
+        );
+    }
+}
+
+#[test]
+fn simd_axpy_matches_manual() {
+    for len in 1..=33usize {
+        let source: Vec<f32> = (0..len).map(|i| (i as f32 * 0.21).sin()).collect();
+        let mut dst: Vec<f32> = (0..len).map(|i| (i as f32 * 0.13).cos()).collect();
+        let mut expected = dst.clone();
+        for (dst, src) in expected.iter_mut().zip(&source) {
+            *dst += 0.75 * src;
+        }
+        mini_llm_tensor::axpy(&mut dst, 0.75, &source);
+        for (actual, expected) in dst.iter().zip(&expected) {
+            assert!(
+                (actual - expected).abs() <= 1e-4 * (1.0 + expected.abs()),
+                "len {len}"
+            );
+        }
+    }
+}
+
+#[test]
+fn q8_roundtrip_is_within_half_a_step() {
+    let (rows, cols) = (4usize, 7usize);
+    let data: Vec<f32> = (0..rows * cols)
+        .map(|i| ((i as f32 * 0.37).sin() * 3.0) + 0.25)
+        .collect();
+    let tensor = Tensor::from_2d(rows, cols, data.clone()).unwrap();
+    let quantized = mini_llm_tensor::Q8Matrix::quantize(&tensor).unwrap();
+    assert_eq!(quantized.shape(), [rows, cols]);
+    assert_eq!(quantized.payload_bytes(), rows * cols);
+
+    let restored = quantized.dequantize();
+    for row in 0..rows {
+        let tolerance = quantized.scale(row) * 0.5 + 1e-5;
+        for column in 0..cols {
+            let original = data[row * cols + column];
+            let value = restored.data()[row * cols + column];
+            assert!(
+                (original - value).abs() <= tolerance,
+                "{original} vs {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn q8_zero_rows_do_not_divide_by_zero() {
+    let tensor = Tensor::from_2d(2, 2, vec![0.0, 0.0, 1.0, -1.0]).unwrap();
+    let quantized = mini_llm_tensor::Q8Matrix::quantize(&tensor).unwrap();
+    assert_eq!(quantized.dequantize().data(), &[0.0, 0.0, 1.0, -1.0]);
+}
