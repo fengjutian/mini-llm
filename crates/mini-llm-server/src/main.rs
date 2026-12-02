@@ -30,6 +30,7 @@ struct AppState {
     workers: usize,
     metrics: Arc<Metrics>,
     queue_capacity: usize,
+    checkpoint: PathBuf,
     api_key: Option<String>,
     limiter: Option<Arc<RateLimiter>>,
 }
@@ -338,6 +339,7 @@ async fn main() {
         workers,
         metrics,
         queue_capacity: queue * workers,
+        checkpoint,
         api_key,
         limiter,
     };
@@ -662,7 +664,7 @@ async fn reload(
     let checkpoint = PathBuf::from(
         request
             .checkpoint
-            .unwrap_or_else(|| "checkpoints/tiny-gpt.bin".to_string()),
+            .unwrap_or_else(|| state.checkpoint.to_string_lossy().into_owned()),
     );
     let lora = request.lora.map(PathBuf::from);
     for sender in &state.jobs {

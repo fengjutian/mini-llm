@@ -8,10 +8,24 @@ _图：产品能力演进。从左到右展示本章核心概念之间的数据�
 
 _图：一次需求讨论现场：白板上画着范围与切片，桌边的人各自带着不同的约束。PRD 的价值不在于把需求写得漂亮，而在于让产品、工程和使用者在同一张图上对齐“做什么、不做什么”。图片：DERDAKI ILIAS，[Wikimedia Commons](https://commons.wikimedia.org/wiki/File:WikiCamp_Morocco_2026_Day_3_-_Group_Discussing_Map_on_Whiteboard_During_Meeting_-_0021.jpg)，[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)。_
 
-- 文档版本：0.1
-- 状态：初稿 / MVP 范围已确定
+- 文档版本：0.2
+- 状态：MVP 已交付；v0.2–v0.6 已实现，后续方向探索中
 - 项目名称：mini-llm
 - 产品类型：Rust 原生大语言模型学习、训练与研究平台
+
+### 实现进度
+
+| 版本 | 范围 | 状态 |
+|---|---|---|
+| MVP (v0.1) | Tensor、Attention、CLI、架构文档 | 已交付 |
+| v0.2 | Autograd、NN 基础、SGD/AdamW | 已交付 |
+| v0.3 | Tiny GPT、字符 tokenizer、训练与生成 | 已交付 |
+| v0.4 | RoPE / RMSNorm / SwiGLU / GQA / KV cache / MoE | 已交付 |
+| v0.5 | SFT、LoRA、DPO、GRPO | 已交付（DPO/GRPO 为玩具策略） |
+| v0.6 | Candle backend、trace、Research Studio | 已交付（parity 为 CPU vs Candle CPU；CUDA 需 GPU） |
+| 后续 | MoE 可视化、VLA、世界模型等 | 设计文档与探索阶段 |
+
+详细里程碑与验收记录见 [ROADMAP.md](ROADMAP.md)；实现状态以代码和 README 为准。
 
 ## 1. 产品概述
 
@@ -165,7 +179,7 @@ _图：产品主流程：安装、跑通 demo、观察内部、训练小模型�
 4. 运行测试。
 5. 比较输出矩阵与手工计算结果。
 
-### 流程 B：训练小模型（后续版本）
+### 流程 B：训练小模型
 
 1. 创建模型配置。
 2. 准备并检查数据集。
@@ -175,7 +189,7 @@ _图：产品主流程：安装、跑通 demo、观察内部、训练小模型�
 6. 保存 checkpoint。
 7. 加载模型并生成文本。
 
-### 流程 C：研究模型内部表征（后续版本）
+### 流程 C：研究模型内部表征
 
 1. 选择模型和 checkpoint。
 2. 输入一段文本。

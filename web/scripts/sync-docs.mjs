@@ -325,6 +325,15 @@ const KNOWN = [
     section: TRACKS.design,
     order: 430,
   },
+  {
+    file: 'SERVER.md',
+    slug: 'server',
+    title: '异步推理服务',
+    short: '推理服务',
+    description: 'mini-llm-server 的 worker 池、队列与背压、SSE、metrics、鉴权、限流、超时和热重载。',
+    section: TRACKS.design,
+    order: 440,
+  },
 
   // 99 · 扩展阅读 -----------------------------------------------------------
   {

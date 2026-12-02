@@ -27,8 +27,9 @@ This repository is a working learning stack, not a production framework:
 - `mini-llm-trace`: structured training events (JSONL) and tensor capture
 - `mini-llm-backend`: `Backend` seam with a CPU reference and an optional Candle implementation
 - CLI demos: hand-checked gradients, linear regression, XOR, a 2D classifier, MoE routing, and Tiny GPT training plus text generation
-- Astro site in `web/`: three interactive concept lessons plus the repository docs
-- Product requirements and architecture documents
+- `mini-llm-server`: axum/tokio HTTP front end with a worker pool, SSE streaming, metrics, optional API key / rate limit / timeout, and rolling hot reload
+- Astro site in `web/`: twelve interactive concept lessons plus the repository docs
+- Product requirements, architecture, roadmap, server, and engine design documents in `docs/`
 
 The tensor implementation is deliberately simple: `f32` plus an `Arc`-backed
 `Vec<f32>`, scalar loops, with large matrix products split across cores. It is an
@@ -415,6 +416,11 @@ encoded stop appears in the generated tail, and the stop tokens are not returned
 For example `generate "ROMEO:" 120 0 --stop "the"` returns just the prefix before
 the first `the`.
 
+`generate --chat` wraps the prompt as `### User:\n{prompt}\n### Assistant:\n`
+before encoding, which matches instruction-tuned checkpoints that were trained
+with that delimiter; it is a CLI convenience only (the HTTP servers take the
+prompt verbatim).
+
 Long generations slide: once the KV cache exceeds `max_seq_len`, the oldest
 positions are evicted (`AttentionCache::evict_front`), which keeps cached
 generation numerically identical to recomputing the window. Before that fix,
@@ -718,9 +724,9 @@ Design choices behind those numbers:
 `web/` contains a static Astro site whose goal is to make the concepts behind the
 code easier to grasp:
 
-- `/learn/tensor-shape` — shape, strides and the linear offset of a tensor
-- `/learn/softmax` — logits, temperature, entropy and the probability distribution
-- `/learn/attention` — scores, row-wise softmax, weighted values and a causal-mask preview
+- `/learn` — twelve interactive lessons: tensor shape and strides, softmax,
+  attention, causal masking, the KV cache, RoPE, normalization, SwiGLU, MoE
+  routing, sampling, one optimizer step, and autograd
 - `/studio` — the Research Studio: load a JSONL trace and inspect the loss curve,
   every attention head and the final logits
 - `/docs` — the Markdown files in `docs/`, rendered with LaTeX support
@@ -758,8 +764,8 @@ pnpm build    # static output in web/dist
 
 ### Deploying to Netlify
 
-The repository ships a [
-etlify.toml`](netlify.toml) that points Netlify at the
+The repository ships a
+[`netlify.toml`](netlify.toml) that points Netlify at the
 `web/` base directory, runs `pnpm run build`, and publishes `web/dist` with
 `NODE_VERSION=22`. Netlify's file configuration overrides the UI build settings,
 so connect the repository and leave the build fields empty (or set Base directory
@@ -782,10 +788,7 @@ for canonical and Open Graph tags.
 ```text
 mini-llm/
 ├── Cargo.toml
-├── docs/
-│   ├── PRD.md
-│   ├── ARCHITECTURE.md
-│   └── ROADMAP.md
+├── docs/                  # design docs (PRD, architecture, roadmap, engines)
 ├── crates/
 │   ├── mini-llm-tensor/   # CPU tensor: error, broadcast, tensor, matrix kernels
 │   ├── mini-llm-random/   # deterministic RNG and initialization sampling
@@ -796,16 +799,17 @@ mini-llm/
 │   ├── mini-llm-train/    # training loop and checkpoints
 │   ├── mini-llm-trace/    # event protocol, JSONL sink, tensor records
 │   ├── mini-llm-backend/  # Backend seam + optional Candle backend
+│   ├── mini-llm-server/   # axum/tokio worker pool, SSE, hot reload
 │   └── mini-llm-cli/      # dispatch in main.rs + one module per command
 └── web/                  # Astro concept site and rendered docs
 ```
 
 Dependencies point upwards only: `cli -> train -> model -> nn -> autograd -> tensor`,
-while `data` depends on `random` (not on 
-n`), and `random` only needs `tensor`.
-`trace` is dependency-free, `train` emits events into it, and `backend` is a
-standalone parity seam. Every crate's `lib.rs` is limited to module declarations
-and re-exports.
+while `data` depends on `random` (not on `nn`), and `random` only needs `tensor`.
+`trace` is dependency-free, `train` emits events into it, `backend` is a
+standalone parity seam, and `server` is a binary-only HTTP adapter over
+`model` / `train` / `data` / `nn`. Every library crate's `lib.rs` is limited to
+module declarations and re-exports.
 
 ## Compute backends
 

@@ -111,17 +111,19 @@ _图：路线图以可运行、可测试的里程碑逐步构建完整 mini-llm�
   正是用它做反向传播，梯度已通过有限差分校验。
 - `mini-llm-nn`：`RmsNorm`（无均值中心、无 bias）、`SwiGlu`
   （`W2(SiLU(W1x) ⊙ W3x)`）、`Moe`（router + 多个 SwiGLU 专家，top-k 门控；
-  当前为稠密执行，便于观察路由概率与专家占用）。
+  默认稀疏 dispatch，只计算被路由到的专家，`forward_dense` 保留稠密参考）。
 - `mini-llm-model`：`ModelConfig` 新增 `num_kv_heads`、`norm`、`position`、
   `feed_forward`、`num_experts`；`ModelConfig::modern()` 组合
   RMSNorm + RoPE + SwiGLU + GQA。
 - KV Cache：`AttentionCache` / `BlockCache` 保存每层每头的历史 K/V，
-  `generate()` 每步只前向一个 token；`generate_uncached()` 保留为对照，
+  `generate()` 每步只前向一个 token；支持 batch 行与 GQA 共享 KV，缓存超过
+  `max_seq_len` 时淘汰最旧位置；`generate_uncached()` 保留整窗重算作为对照，
   测试断言两者贪心解码完全一致。
-- checkpoint 升级为 v2（10 个配置字段），v1 文件仍可读取并回退到经典架构。
+- checkpoint 从 v2 开始记录现代架构开关；v3 增加训练状态，v4 增加 tokenizer
+  标签，v5 增加参数 dtype。v1 文件仍可读取并回退到经典架构。
 
-已知限制：MoE 为稠密执行（所有专家都计算）；RoPE 超出训练上下文后质量下降；
-缓存只支持 batch=1 的生成。
+已知限制：RoPE 超出训练上下文后质量下降；批量生成在不等长 prompt 时依赖
+padding + mask。
 
 ## Milestone 5 — Training Recipes（已完成）
 
@@ -236,15 +238,23 @@ SFT 语料仅用于展示掩码机制。
 - [x] 3-D batched kernels (`matmul_batched`, `softmax_rows_batched`, `head_major`,
   `expand_kv`) with analytic backward; batched attention measured slower at the
   current model size, kept as experimental API
+- [x] Stop sequences in both servers and the CLI (`--stop`, `"stop"`), with
+  token-wise matching and trimming; `generate --chat` applies the instruction
+  prompt template
+- [x] KV-cache eviction past `max_seq_len` (`AttentionCache::evict_front`) so long
+  cached generations match the recomputed window, plus `generate --uncached`
+  for comparison
+- [x] Server worker pool (`--workers N`, round-robin, queue capacity
+  `queue × workers`) and rolling `POST /reload` behind the API key
 
 实现拆分：
 
 - `mini-llm-train`：`LrSchedule`（Constant / WarmupCosine）、`Trainer::with_schedule`、
   `Trainer::with_grad_clip`、`evaluate_on`、`state` / `restore_state`；
   `StepReport` 增加 `learning_rate` 与 `grad_norm`。
-- checkpoint 版本 3：在参数之后追加 `step`、`rng_state`、`optimizer_step` 与
-  Adam 一阶/二阶矩；`save_training_checkpoint` / `load_training_checkpoint`，
-  旧版本仍可加载。
+- checkpoint：v3 在参数之后追加 `step`、`rng_state`、`optimizer_step` 与
+  Adam 一阶/二阶矩；v4 追加 tokenizer 标签；v5 追加参数 dtype（f32/f16）。
+  `save_training_checkpoint` / `load_training_checkpoint` 向后兼容旧版本。
 - CLI：`train` 使用 90/10 划分、每 50 步报告验证损失、`--resume` 续训；
   新增 `eval` 命令复算验证损失。
 

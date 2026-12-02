@@ -1,15 +1,22 @@
 # Async inference server
 
 `mini-llm-server` is the deployable counterpart to the dependency-free teaching
-server in `mini-llm-cli`. It uses Axum/Tokio for HTTP while a dedicated bounded
-worker owns the non-`Send` educational model.
+server in `mini-llm-cli`. It uses Axum/Tokio for HTTP while a pool of dedicated
+bounded workers owns the non-`Send` educational model (one worker by default).
 
 ```bash
 cargo run -p mini-llm-server -- \
   --checkpoint checkpoints/tiny-gpt.bin \
   --addr 127.0.0.1:8080 \
-  --queue 32
+  --queue 32 \
+  --workers 1
 ```
+
+`--workers N` starts N independent model copies and dispatches requests
+round-robin. Each worker has its own bounded queue of `--queue` slots, so the
+total in-flight capacity is `queue × workers` and a worker whose queue is full
+rejects the request with HTTP 429. `/health` reports `ready` only after every
+worker has loaded its checkpoint.
 
 Authentication (optional): if the server started with `--api-key TOKEN`,
 `POST /generate` requires `x-api-key: TOKEN` or `Authorization: Bearer TOKEN`
@@ -56,9 +63,10 @@ curl -N -X POST http://127.0.0.1:8080/generate \
   -d '{"prompt":"The ","tokens":32,"temperature":0.8,"seed":7,"stop":["\n"]}'
 ```
 
-The HTTP side accepts concurrent clients, the queue applies backpressure, and a
-full queue returns HTTP 429. Generation remains serialized intentionally because
-the teaching autograd graph uses `Rc<RefCell<_>>`.
+The HTTP side accepts concurrent clients, each worker's queue applies
+backpressure, and a full queue returns HTTP 429. Generation is serialized per
+worker because the teaching autograd graph uses `Rc<RefCell<_>>`; adding workers
+is the supported way to serve more concurrent generations.
 
 `stop` is an optional list of strings: the worker encodes each one with the
 checkpoint tokenizer, stops as soon as the generated tail matches, and does not

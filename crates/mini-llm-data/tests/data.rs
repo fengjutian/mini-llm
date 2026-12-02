@@ -324,3 +324,11 @@ fn instruction_jsonl_rejects_malformed_lines() {
         Err(DataError::EmptyCorpus)
     ));
 }
+
+#[test]
+fn bpe_round_trips_utf8_text() {
+    let text = "Once upon a time, there was a little girl. 中文测试 🙂 The end.";
+    let tokenizer = BpeTokenizer::train(text, 512);
+    let tokens = tokenizer.encode(text);
+    assert_eq!(tokenizer.decode(&tokens).unwrap(), text);
+}
