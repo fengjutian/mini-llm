@@ -899,8 +899,9 @@ fn penalize_repeats(
     let values = logits.value();
     let mut data = values.data().to_vec();
     let offset = data.len().saturating_sub(vocab);
+    let mut seen = std::collections::HashSet::new();
     for &token in history {
-        if token >= vocab {
+        if token >= vocab || !seen.insert(token) {
             continue;
         }
         let slot = offset + token;
