@@ -1,7 +1,7 @@
 //! A dense affine layer: `y = x W + b`.
 
 use mini_llm_autograd::TensorValue;
-use mini_llm_tensor::Tensor;
+use mini_llm_tensor::{Q8Matrix, Tensor};
 
 use crate::{expect_matrix, Module, NnError};
 use mini_llm_random::{xavier_uniform, Rng};
@@ -12,6 +12,8 @@ pub struct Linear {
     bias: Option<TensorValue>,
     in_features: usize,
     out_features: usize,
+    /// Optional int8 copy of the (transposed) weights for inference.
+    quantized: Option<Q8Matrix>,
 }
 
 impl Linear {
@@ -58,6 +60,7 @@ impl Linear {
             bias,
             in_features,
             out_features,
+            quantized: None,
         })
     }
 
@@ -76,11 +79,52 @@ impl Linear {
     pub fn out_features(&self) -> usize {
         self.out_features
     }
+
+    /// Builds an int8 copy of the weights (transposed for x · W) used by the
+    /// read-only forward path; the f32 weights remain for training and saving.
+    pub fn quantize_int8(&mut self) -> Result<(), NnError> {
+        let weight = self.weight.value();
+        let mut transposed = vec![0.0f32; self.in_features * self.out_features];
+        for input in 0..self.in_features {
+            for output in 0..self.out_features {
+                transposed[output * self.in_features + input] =
+                    weight.data()[input * self.out_features + output];
+            }
+        }
+        let tensor = Tensor::from_2d(self.out_features, self.in_features, transposed)?;
+        self.quantized = Some(Q8Matrix::quantize(&tensor)?);
+        Ok(())
+    }
+
+    /// Drops the int8 copy; forward falls back to the f32 weights.
+    pub fn dequantize_int8(&mut self) {
+        self.quantized = None;
+    }
+
+    pub fn is_quantized_int8(&self) -> bool {
+        self.quantized.is_some()
+    }
 }
 
 impl Module for Linear {
     fn forward(&self, input: &TensorValue) -> Result<TensorValue, NnError> {
         expect_matrix(input, self.in_features)?;
+        if let Some(quantized) = &self.quantized {
+            if mini_llm_autograd::no_grad::is_enabled() && input.shape() == [1, self.in_features] {
+                let values = input.value();
+                let mut output = quantized.matvec(values.data())?;
+                if let Some(bias) = &self.bias {
+                    for (value, bias) in output.iter_mut().zip(bias.value().data()) {
+                        *value += bias;
+                    }
+                }
+                return Ok(TensorValue::new(Tensor::from_2d(
+                    1,
+                    self.out_features,
+                    output,
+                )?));
+            }
+        }
         match &self.bias {
             Some(bias) => Ok(input.linear(&self.weight, bias)?),
             None => Ok(input.matmul(&self.weight)?),

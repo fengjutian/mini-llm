@@ -614,6 +614,17 @@ pub fn scaled_dot_product_attention(
     Ok((output, weights))
 }
 
+impl CausalSelfAttention {
+    /// Quantizes Q/K/V/O for inference; LoRA adapters stay f32.
+    pub fn quantize_int8(&mut self) -> Result<(), ModelError> {
+        self.query.quantize_int8()?;
+        self.key.quantize_int8()?;
+        self.value.quantize_int8()?;
+        self.output.quantize_int8()?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

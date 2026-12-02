@@ -93,6 +93,7 @@ pub fn run(arguments: &[String]) {
     };
 
     let stream = arguments.iter().any(|argument| argument == "--stream");
+    let int8 = arguments.iter().any(|argument| argument == "--int8");
     let mut stops: Vec<String> = Vec::new();
     let mut argument_index = 0;
     while argument_index < arguments.len() {
@@ -139,6 +140,12 @@ pub fn run(arguments: &[String]) {
         };
         if let Err(error) = mini_llm_train::load_lora_adapters(&path, &model) {
             eprintln!("cannot load LoRA adapters {path}: {error}");
+            std::process::exit(1);
+        }
+    }
+    if int8 {
+        if let Err(error) = model.quantize_int8() {
+            eprintln!("cannot quantize to int8: {error}");
             std::process::exit(1);
         }
     }

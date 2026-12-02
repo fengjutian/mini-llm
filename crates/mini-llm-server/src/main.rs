@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -29,6 +29,7 @@ struct AppState {
     ready: Arc<AtomicBool>,
     metrics: Arc<Metrics>,
     queue_capacity: usize,
+    api_key: Option<String>,
 }
 
 #[derive(Default)]
@@ -225,6 +226,25 @@ struct Health<'a> {
     status: &'a str,
 }
 
+/// Accepts x-api-key: <key> or Authorization: Bearer <key>; no key means open.
+fn authorized(expected: Option<&str>, headers: &HeaderMap) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+    if let Some(value) = headers
+        .get("x-api-key")
+        .and_then(|value| value.to_str().ok())
+    {
+        return value == expected;
+    }
+    headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(|value| value == expected)
+        .unwrap_or(false)
+}
+
 fn default_tokens() -> usize {
     32
 }
@@ -241,7 +261,7 @@ fn default_seed() -> u64 {
 
 #[tokio::main]
 async fn main() {
-    let (address, checkpoint, queue, lora) = arguments();
+    let (address, checkpoint, queue, lora, api_key) = arguments();
     let ready = Arc::new(AtomicBool::new(false));
     let metrics = Arc::new(Metrics::new());
     let (jobs, receiver) = mpsc::channel(queue);
@@ -252,6 +272,7 @@ async fn main() {
         ready,
         metrics,
         queue_capacity: queue,
+        api_key,
     };
     let app = Router::new()
         .route("/health", get(health))
@@ -289,8 +310,13 @@ async fn metrics_view(State(state): State<AppState>) -> Json<MetricsSnapshot> {
 
 async fn generate(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(mut request): Json<GenerateRequest>,
 ) -> Result<impl IntoResponse, StatusCode> {
+    if !authorized(state.api_key.as_deref(), &headers) {
+        state.metrics.rejected.fetch_add(1, Ordering::Relaxed);
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     if !state.ready.load(Ordering::Acquire) {
         state.metrics.rejected.fetch_add(1, Ordering::Relaxed);
         return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -440,11 +466,12 @@ async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-fn arguments() -> (SocketAddr, PathBuf, usize, Option<PathBuf>) {
+fn arguments() -> (SocketAddr, PathBuf, usize, Option<PathBuf>, Option<String>) {
     let mut address = "127.0.0.1:8080".parse().unwrap();
     let mut checkpoint = PathBuf::from("checkpoints/tiny-gpt.bin");
     let mut queue = DEFAULT_QUEUE;
     let mut lora = None;
+    let mut api_key = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut index = 0;
     while index < args.len() {
@@ -458,6 +485,9 @@ fn arguments() -> (SocketAddr, PathBuf, usize, Option<PathBuf>) {
             }
             "--checkpoint" => checkpoint = args.get(index + 1).expect("--checkpoint value").into(),
             "--lora" => lora = Some(args.get(index + 1).expect("--lora value").into()),
+            "--api-key" => {
+                api_key = Some(args.get(index + 1).expect("--api-key value").to_string())
+            }
             "--queue" => {
                 queue = args
                     .get(index + 1)
@@ -470,7 +500,7 @@ fn arguments() -> (SocketAddr, PathBuf, usize, Option<PathBuf>) {
         }
         index += 2;
     }
-    (address, checkpoint, queue, lora)
+    (address, checkpoint, queue, lora, api_key)
 }
 
 #[cfg(test)]
@@ -520,5 +550,27 @@ mod tests {
         assert_eq!(snapshot.queue_ms_p95, 8);
         assert!(snapshot.tokens_per_second >= 0.0);
         assert!((snapshot.tokens_per_second_60s - 2.0).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+
+    #[test]
+    fn auth_accepts_matching_keys_only() {
+        use axum::http::HeaderValue;
+
+        let mut headers = HeaderMap::new();
+        assert!(authorized(None, &headers));
+        assert!(!authorized(Some("secret"), &headers));
+
+        headers.insert("x-api-key", HeaderValue::from_static("secret"));
+        assert!(authorized(Some("secret"), &headers));
+        assert!(!authorized(Some("other"), &headers));
+
+        headers.remove("x-api-key");
+        headers.insert("authorization", HeaderValue::from_static("Bearer secret"));
+        assert!(authorized(Some("secret"), &headers));
     }
 }

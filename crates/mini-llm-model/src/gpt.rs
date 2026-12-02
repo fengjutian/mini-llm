@@ -1012,6 +1012,18 @@ fn sample(probabilities: &[f32], rng: &mut Rng) -> usize {
     probabilities.len().saturating_sub(1)
 }
 
+impl TinyGpt {
+    /// Quantizes every `Linear` used during generation (attention, FFN, lm_head).
+    /// Embeddings and norms stay f32.
+    pub fn quantize_int8(&mut self) -> Result<(), ModelError> {
+        for block in &mut self.blocks {
+            block.quantize_int8()?;
+        }
+        self.lm_head.quantize_int8()?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod penalty_tests {
     use super::*;

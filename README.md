@@ -110,7 +110,7 @@ events (`event: token` / `event: done`) and counters.
 
 ```bash
 cargo run -p mini-llm-server -- --addr 127.0.0.1:8080 \
-  --checkpoint checkpoints/tiny-gpt.bin --queue 32 [--lora PATH]
+  --checkpoint checkpoints/tiny-gpt.bin --queue 32 [--lora PATH] [--api-key TOKEN]
 curl -s http://127.0.0.1:8080/metrics
 # {"uptime_seconds":13,"ready":true,"queue_capacity":32,"generate_requests":1,
 #  "tokens_generated":6,"errors":0,"rejected":0,
@@ -387,6 +387,7 @@ rows). They are recorded so the same ground is not covered twice:
 | SIMD axpy for the output projection | 3.32 vs 3.09 ms — slower | no, kernel kept for experiments |
 | int8 weights (Q8Matrix) | payload 4× smaller, error ≤ scale/2 | primitives kept |
 | int8 matvec (scalar → AVX2) | 2.11 → 0.96 µs at 64×64, parity with f32 (0.96 µs) at 4× smaller weights | kernel kept |
+| int8 decode (generate --int8) | 3.21 vs 2.95 ms for 32 tokens — slower at hidden 64 | memory-only option |
 
 The batched attention numbers come from temporarily switching the default path;
 both variants produced the same loss (2.2941), so the gap is pure overhead from

@@ -131,3 +131,13 @@ impl Module for SwiGlu {
         )
     }
 }
+
+impl SwiGlu {
+    /// Quantizes the three projections for inference.
+    pub fn quantize_int8(&mut self) -> Result<(), NnError> {
+        self.gate.quantize_int8()?;
+        self.up.quantize_int8()?;
+        self.down.quantize_int8()?;
+        Ok(())
+    }
+}

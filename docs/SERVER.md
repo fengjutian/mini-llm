@@ -11,6 +11,8 @@ cargo run -p mini-llm-server -- \
   --queue 32
 ```
 
+Authentication (optional): if the server started with `--api-key TOKEN`, `POST`n/generate` requires `x-api-key: TOKEN` or `Authorization: Bearer TOKEN` and`neturns HTTP 401 otherwise. `/health` and `/metrics` stay unauthenticated.
+
 Readiness:
 
 ```bash

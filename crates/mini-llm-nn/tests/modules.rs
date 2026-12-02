@@ -446,3 +446,35 @@ fn dropout_drops_and_scales_while_training() {
     let next = dropout.forward(&x).unwrap().data();
     assert_ne!(dropped, next, "each call draws a fresh mask");
 }
+
+#[test]
+fn int8_linear_matches_f32_in_inference() {
+    let mut rng = Rng::new(3);
+    let mut layer = Linear::new(8, 4, &mut rng).unwrap();
+    let values: Vec<f32> = (0..8).map(|i| (i as f32 * 0.31).sin()).collect();
+    let sample = input(values.clone(), vec![1, 8]);
+
+    let expected = mini_llm_autograd::no_grad::with_no_grad(|| layer.forward(&sample).unwrap())
+        .value()
+        .data()
+        .to_vec();
+
+    layer.quantize_int8().unwrap();
+    assert!(layer.is_quantized_int8());
+    let actual = mini_llm_autograd::no_grad::with_no_grad(|| layer.forward(&sample).unwrap())
+        .value()
+        .data()
+        .to_vec();
+    for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+        let tolerance = 0.1 * (1.0 + expected.abs());
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "index {index}: {actual} vs {expected}"
+        );
+    }
+
+    // With gradients enabled the layer keeps using the f32 weights.
+    let tracked = layer.forward(&sample).unwrap();
+    assert!(tracked.requires_grad());
+    assert_eq!(tracked.value().data(), expected.as_slice());
+}

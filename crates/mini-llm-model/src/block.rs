@@ -350,3 +350,32 @@ impl TransformerBlock {
         self.num_heads
     }
 }
+
+impl Mlp {
+    /// Quantizes both projections for inference.
+    pub fn quantize_int8(&mut self) -> Result<(), ModelError> {
+        self.expand.quantize_int8()?;
+        self.contract.quantize_int8()?;
+        Ok(())
+    }
+}
+
+impl FeedForward {
+    /// Quantizes dense/gated projections; MoE experts stay f32.
+    pub fn quantize_int8(&mut self) -> Result<(), ModelError> {
+        match self {
+            Self::Dense(layer) => layer.quantize_int8(),
+            Self::Gated(layer) => Ok(layer.quantize_int8()?),
+            Self::Mixture(_) => Ok(()),
+        }
+    }
+}
+
+impl TransformerBlock {
+    /// Quantizes the attention projections and the FFN.
+    pub fn quantize_int8(&mut self) -> Result<(), ModelError> {
+        self.attention.quantize_int8()?;
+        self.feed_forward.quantize_int8()?;
+        Ok(())
+    }
+}

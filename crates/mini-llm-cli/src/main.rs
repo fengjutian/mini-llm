@@ -133,7 +133,7 @@ fn usage() {
     println!("                       --bpe --vocab N (byte-level BPE instead of characters)");
     println!("                       `--corpus` accepts several paths or a directory");
     println!("  generate [prompt] [tokens] [temp] [--top-k N] [--top-p P] [--batch N]");
-    println!("                      [--repetition-penalty P] [--seed N] [--stop TEXT] [--stream]");
+    println!("                      [--repetition-penalty P] [--seed N] [--stop TEXT] [--stream] [--int8]");
     println!(
         "                      [--checkpoint PATH] [--lora PATH --lora-rank N --lora-alpha A]"
     );

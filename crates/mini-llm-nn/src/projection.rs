@@ -80,3 +80,13 @@ impl Projection {
         }
     }
 }
+
+impl Projection {
+    /// Quantizes the dense base weights for inference; LoRA adapters stay f32.
+    pub fn quantize_int8(&mut self) -> Result<(), NnError> {
+        match self {
+            Self::Dense(layer) => layer.quantize_int8(),
+            Self::Lora(_) => Ok(()),
+        }
+    }
+}

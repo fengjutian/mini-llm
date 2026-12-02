@@ -24,6 +24,18 @@ fn generation_benchmarks(criterion: &mut Criterion) {
         })
     });
 
+    let mut int8_model = build();
+    int8_model.quantize_int8().unwrap();
+    criterion.bench_function("generate/cached_int8/32_tokens", |bencher| {
+        bencher.iter(|| {
+            black_box(
+                int8_model
+                    .generate(&PROMPT, NEW_TOKENS, 0.0, &mut Rng::new(11))
+                    .unwrap(),
+            )
+        })
+    });
+
     criterion.bench_function("generate/uncached/32_tokens", |bencher| {
         bencher.iter(|| {
             black_box(
