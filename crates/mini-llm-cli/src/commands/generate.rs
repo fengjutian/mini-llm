@@ -95,6 +95,7 @@ pub fn run(arguments: &[String]) {
     let stream = arguments.iter().any(|argument| argument == "--stream");
     let int8 = arguments.iter().any(|argument| argument == "--int8");
     let chat = arguments.iter().any(|argument| argument == "--chat");
+    let uncached = arguments.iter().any(|argument| argument == "--uncached");
     let prompt = if chat {
         format!("### User:\n{prompt}\n### Assistant:\n")
     } else {
@@ -216,7 +217,11 @@ pub fn run(arguments: &[String]) {
             .expect("generate");
         println!();
     } else {
-        let generated = if stop_sequences.is_empty() {
+        let generated = if uncached {
+            model
+                .generate_uncached(&encoded, count, temperature, &mut rng)
+                .expect("generate")
+        } else if stop_sequences.is_empty() {
             model
                 .generate_with(&encoded, count, sampling, &mut rng)
                 .expect("generate")
