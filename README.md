@@ -33,8 +33,11 @@ This repository is a working learning stack, not a production framework:
 
 The tensor implementation is deliberately simple: `f32` plus an `Arc`-backed
 `Vec<f32>`, scalar loops, with large matrix products split across cores. It is an
-educational baseline, not a high-performance library. GPU acceleration and
-higher-order gradients remain future work.
+educational baseline, not a high-performance library. GPU acceleration is an
+optional candle training path (see [Candle / CUDA training](#candle--cuda-training));
+higher-order gradients remain future work. The codebase is scoped to training and
+inference/serving — the agent, memory, multimodal, embodied, and world-model
+documents under `docs/` are background material, not roadmap items.
 
 ## Quick start
 
@@ -60,6 +63,10 @@ cargo run -p mini-llm-cli -- generate "User: hello" 16 0.2 --checkpoint checkpoi
 cargo run -p mini-llm-cli -- train 200 --bpe --vocab 300 --corpus examples/corpus.txt
 cargo run -p mini-llm-cli -- train 200 --resume   # continue from the saved step
 cargo run -p mini-llm-cli -- eval        # validation loss of the saved checkpoint
+# Candle training path (CPU device works without CUDA; see the section below)
+cargo run -p mini-llm-cli --features candle -- train 50 --device candle --output checkpoints/candle.bin
+cargo run -p mini-llm-cli --features candle -- generate "The" 20 0.3 --device candle --checkpoint checkpoints/candle.bin
+cargo run -p mini-llm-cli --features cuda -- train 50 --device cuda   # needs the CUDA toolkit
 cargo run -p mini-llm-cli -- generate "The little language model learns " 14 0.3
 cargo run -p mini-llm-cli -- generate "The " 20 0.8 --top-k 20 --top-p 0.9 --repetition-penalty 1.2
 cargo run -p mini-llm-cli -- sft         # supervised fine-tuning with prompt masking
@@ -171,9 +178,13 @@ The training loop includes what a real run needs:
   together with the current learning rate.
 - **Global gradient-norm clipping** (`Trainer::with_grad_clip`); the reported
   `|g|` is post-clip.
-- **Held-out validation loss** — the corpus is split 90/10, validation is
-  evaluated every 50 steps and once at the end, and `eval` reproduces the final
-  number from the checkpoint.
+- **Held-out validation loss** — the corpus is split 90/10, validation runs every
+  50 steps and once at the end with the same 20-batch budget, and `eval`
+  reproduces the number from the checkpoint: it takes the window length from the
+  checkpoint's own `max_seq_len` rather than a hard-coded default, so a model
+  trained with `--block 128` is scored on 128-token windows. `--block N` shortens
+  the window for experiments; asking for a longer one is rejected, because the
+  positional table is sized by `max_seq_len`.
 - **Exact resumption** — the version-3 checkpoint also stores the step counter,
   RNG state and Adam first/second moments, so `--resume` continues the same run
   instead of restarting the optimizer. A test asserts that a resumed step is
@@ -613,6 +624,40 @@ adapters as half precision (about half the bytes, loaded back as f32).
 intentionally reject unmerged LoRA models so the two formats cannot be confused.
 Both servers accept `--lora PATH` to serve a checkpoint with adapters applied.
 
+## Candle / CUDA training
+
+`mini-llm-candle` re-expresses the same `TinyGpt` with candle tensors, so the
+weights of a native checkpoint can be trained on a GPU. It is the accelerated
+sibling, not a replacement: the CPU stack stays the reference, and parity tests
+compare logits, gradients and the checkpoint round trip.
+
+```bash
+# CPU device with candle kernels — works without CUDA, useful as a smoke test
+cargo run -p mini-llm-cli --features candle -- train 200 --device candle
+cargo run -p mini-llm-cli --features candle -- train 50 --device candle --resume
+cargo run -p mini-llm-cli --features candle -- generate "The" 20 0.3 --device candle
+
+# NVIDIA GPU; requires CUDA Toolkit 12.x (nvcc) and the `cuda` feature
+cargo run -p mini-llm-cli --features cuda -- train 200 --device cuda
+```
+
+Supported: RMSNorm or LayerNorm, RoPE or learned positions, SwiGLU or ReLU,
+MHA or GQA, AdamW with warmup+cosine and global gradient-norm clipping (1.0,
+matching the CPU default). Not yet: MoE, LoRA, dropout, KV-cached generation (the
+candle generator recomputes the window), early stopping and gradient
+accumulation. Checkpoints use the same `.bin` format: the candle path
+writes trained weights back through the CPU model before saving, and also writes
+the Adam moments, step and RNG state. `train --resume` therefore works in both
+directions — CPU continues a candle run, and `--device candle --resume` continues
+a CPU run. `generate`, `eval` and the servers read candle checkpoints unchanged.
+
+Tests: `cargo test -p mini-llm-candle` covers forward parity, per-parameter
+gradient parity, greedy generation parity, optimizer-state checkpoint round trip
+and a loss-decreasing training step. CI builds the crate on the CPU device; the
+CUDA device needs a machine with the toolkit installed. Step-by-step setup,
+validation commands and troubleshooting live in
+[docs/CUDA_TRAINING.md](docs/CUDA_TRAINING.md).
+
 ## Observability and backends
 
 `mini-llm-trace` defines a small event protocol; `Trainer::train_observed` emits
@@ -847,6 +892,7 @@ mini-llm/
 │   ├── mini-llm-train/    # training loop and checkpoints
 │   ├── mini-llm-trace/    # event protocol, JSONL sink, tensor records
 │   ├── mini-llm-backend/  # Backend seam + optional Candle backend
+│   ├── mini-llm-candle/   # candle TinyGpt training path + native checkpoint bridge
 │   ├── mini-llm-server/   # axum/tokio worker pool, SSE, hot reload
 │   └── mini-llm-cli/      # dispatch in main.rs + one module per command
 └── web/                  # Astro concept site and rendered docs
@@ -861,13 +907,17 @@ module declarations and re-exports.
 
 ## Compute backends
 
-> The former parallel `DeviceTensor` training stack has been retired. There is
-> now one educational `Tensor -> TensorValue -> TinyGpt -> Trainer` path;
-> Candle is a kernel backend for that same path, not a second training system.
+> The former parallel `DeviceTensor` training stack has been retired. The
+> educational `Tensor -> TensorValue -> TinyGpt -> Trainer` path stays the
+> reference. Candle now has two roles: a per-kernel seam (`--backend candle`)
+> and an optional full training path (`--device candle|cuda`).
 
 - `cpu-edu`: first-principles CPU implementation for learning and correctness.
 - `candle` (feature-gated): the accelerated seam in `mini-llm-backend`; parity
   with the reference kernel is checked in `crates/mini-llm-backend/tests/parity.rs`.
+- `candle-train` (`mini-llm-candle`, feature `candle`): a candle re-expression of
+  TinyGpt with candle autograd, sharing tokenizer, data, CLI and native
+  checkpoints with the CPU path; parity is checked in `crates/mini-llm-candle`.
 - The former device-resident stack (`DeviceTensor`, `DeviceValue`, `DeviceAdamW`,
   `device-train` and its examples) has been removed. `mini-llm-backend` now
   contains only the Candle seam in `lib.rs`, and the CLI has no `device-train`
@@ -895,6 +945,8 @@ gate before committing.
 - Replacing PyTorch, Candle, Burn, or llama.cpp
 - Production distributed training
 - A complete multimodal stack
+- Agent frameworks, tool calling, planning, or memory systems
+- Embodied AI, robotics, VLA, or world-model engines
 - Claiming that next-token prediction alone proves a model has a grounded world model
 
 ## License

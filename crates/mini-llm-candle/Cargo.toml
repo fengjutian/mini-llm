@@ -1,0 +1,21 @@
+[package]
+name = "mini-llm-candle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Enables `Device::Cuda(0)`; requires the CUDA toolkit at build time.
+cuda = ["candle-core/cuda", "candle-nn/cuda"]
+
+[dependencies]
+candle-core = "0.11"
+candle-nn = "0.11"
+mini-llm-data.workspace = true
+mini-llm-model.workspace = true
+mini-llm-nn.workspace = true
+mini-llm-tensor.workspace = true
+mini-llm-train.workspace = true
+mini-llm-autograd.workspace = true

@@ -139,7 +139,10 @@ fn usage() {
     );
     println!("                       sample text from the saved checkpoint (KV cache)");
     println!("  moe                  mixture-of-experts routing demo");
-    println!("  eval [batches]       validation loss (flags: --corpus PATH, --checkpoint PATH)");
+    println!(
+        "  eval [batches]       validation loss (--corpus PATH, --checkpoint PATH, --block N)"
+    );
+    println!("                       block defaults to the checkpoint's max_seq_len");
     println!("  export-safetensors   export checkpoint (--bundle DIR or --output PATH [--f16])");
     println!("  import-safetensors   import weights (--input PATH, --output PATH)");
     println!(
@@ -155,6 +158,8 @@ fn usage() {
     println!("                       stream the newest trace as SSE (GET /trace)");
     println!("  serve [--addr H:P]    HTTP inference server (--lora PATH optional)");
     println!("  --backend candle      run the same educational stack with Candle kernels");
+    println!("  --device candle|cuda  run `train`/`generate` through the candle model");
+    println!("                        (`candle` = CPU device; `cuda` needs --features cuda)");
     println!("  help                 show this message");
     println!();
     println!("Options:");

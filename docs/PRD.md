@@ -23,7 +23,11 @@ _图：一次需求讨论现场：白板上画着范围与切片，桌边的人�
 | v0.4 | RoPE / RMSNorm / SwiGLU / GQA / KV cache / MoE | 已交付 |
 | v0.5 | SFT、LoRA、DPO、GRPO | 已交付（DPO/GRPO 为玩具策略） |
 | v0.6 | Candle backend、trace、Research Studio | 已交付（parity 为 CPU vs Candle CPU；CUDA 需 GPU） |
-| 后续 | MoE 可视化、VLA、世界模型等 | 设计文档与探索阶段 |
+| 后续 | CUDA 训练（见 ROADMAP Milestone 8） | 开发中：candle 路径已在 CPU 设备跑通，CUDA 实机待工具链 |
+
+项目范围只包含**模型训练与推理/服务**。`docs/` 中的 Agent、记忆、多模态、
+具身、世界模型等 Engine 文档仅作为概念资料保留，不进入代码规划；范围判断
+标准见 [ROADMAP.md](ROADMAP.md) 的“项目范围”一节。
 
 详细里程碑与验收记录见 [ROADMAP.md](ROADMAP.md)；实现状态以代码和 README 为准。
 
@@ -128,14 +132,22 @@ MVP 不承诺训练完整 LLM。它首先验证项目结构、核心数据结构
 - React + TypeScript Research Studio
 - Attention、Hidden State、Logits 可视化
 
-### 3.7 后续研究方向
+### 3.7 后续方向与范围外内容
 
-- MoE 与路由可视化
-- Vision-language 小模型
-- 扩散语言模型
+范围内、但尚未排期的训练/推理增强：
+
+- MoE 路由可视化
 - Linear Attention
-- Agent 工具调用与环境交互
-- 世界模型与可迁移表征实验
+- 扩散语言模型（仅作为训练目标实验）
+
+范围外（`docs/` 保留概念文档，不实现、不排期）：
+
+- Agent、工具调用、规划与记忆系统
+- 多模态、VLA、具身智能、机器人与世界模型
+- 认知架构、决策/约束/因果推理、元控制器
+- 分布式 Agent 与生产级分布式训练
+
+范围内唯一已立项的待开发项是 CUDA 训练，见 ROADMAP Milestone 8。
 
 ## 4. 功能需求
 

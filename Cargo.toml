@@ -9,6 +9,7 @@ members = [
     "crates/mini-llm-train",
     "crates/mini-llm-trace",
     "crates/mini-llm-backend",
+    "crates/mini-llm-candle",
     "crates/mini-llm-model",
     "crates/mini-llm-cli",
     "crates/mini-llm-server",
@@ -56,4 +57,5 @@ mini-llm-data = { path = "crates/mini-llm-data" }
 mini-llm-train = { path = "crates/mini-llm-train" }
 mini-llm-trace = { path = "crates/mini-llm-trace" }
 mini-llm-backend = { path = "crates/mini-llm-backend" }
+mini-llm-candle = { path = "crates/mini-llm-candle" }
 mini-llm-model = { path = "crates/mini-llm-model" }

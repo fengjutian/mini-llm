@@ -3,6 +3,8 @@
 pub mod autograd;
 pub mod basics;
 pub mod bench;
+#[cfg(feature = "candle")]
+pub mod candle;
 pub mod classify;
 pub mod dpo;
 pub mod eval;
@@ -27,6 +29,34 @@ pub(crate) const CHECKPOINT_PATH: &str = "checkpoints/tiny-gpt.bin";
 
 /// Where `sft` writes its fine-tuned checkpoint.
 pub(crate) const SFT_CHECKPOINT_PATH: &str = "checkpoints/sft.bin";
+
+/// Reads `--device cpu|candle|cuda`; absent means the CPU path.
+pub(crate) fn device_arg(arguments: &[String]) -> Option<String> {
+    value(arguments, "--device").filter(|device| device != "cpu")
+}
+
+#[cfg(feature = "candle")]
+pub(crate) fn candle_train(arguments: &[String], device: &str) {
+    candle::train(arguments, device);
+}
+
+#[cfg(feature = "candle")]
+pub(crate) fn candle_generate(arguments: &[String], device: &str) {
+    candle::generate(arguments, device);
+}
+
+#[cfg(not(feature = "candle"))]
+pub(crate) fn candle_train(_arguments: &[String], _device: &str) {
+    eprintln!("error: `--device candle|cuda` requires the candle feature:");
+    eprintln!("  cargo run -p mini-llm-cli --features candle -- train --device candle");
+    eprintln!("  cargo run -p mini-llm-cli --features cuda -- train --device cuda");
+    std::process::exit(2);
+}
+
+#[cfg(not(feature = "candle"))]
+pub(crate) fn candle_generate(_arguments: &[String], _device: &str) {
+    candle_train(_arguments, _device);
+}
 
 /// Reads every `--corpus <path>` / `--corpus=<path>`, falling back to the
 /// built-in text. A directory contributes its `.txt` and `.md` files in sorted

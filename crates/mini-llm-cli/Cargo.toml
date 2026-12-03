@@ -14,7 +14,11 @@ mini-llm-data.workspace = true
 mini-llm-train.workspace = true
 mini-llm-trace.workspace = true
 mini-llm-backend.workspace = true
+mini-llm-candle = { workspace = true, optional = true }
 
 [features]
-# Build with --features candle to select the Candle backend at runtime.
-candle = ["mini-llm-backend/candle"]
+# Build with --features candle to select the Candle backend at runtime and to
+# enable `train/generate --device candle`.
+candle = ["mini-llm-backend/candle", "dep:mini-llm-candle"]
+# Adds the real GPU device; requires the CUDA toolkit at build time.
+cuda = ["candle", "mini-llm-candle/cuda"]

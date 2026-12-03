@@ -269,6 +269,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "candle-nn"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "437fabe77547c2447c7bdf3cc946e19db29a2832440176b419f77c80b0a9a05e"
+dependencies = [
+ "candle-core",
+ "half",
+ "libc",
+ "num-traits",
+ "rayon",
+ "safetensors",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1213,11 +1229,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "mini-llm-candle"
+version = "0.1.0"
+dependencies = [
+ "candle-core",
+ "candle-nn",
+ "mini-llm-autograd",
+ "mini-llm-data",
+ "mini-llm-model",
+ "mini-llm-nn",
+ "mini-llm-tensor",
+ "mini-llm-train",
+]
+
+[[package]]
 name = "mini-llm-cli"
 version = "0.1.0"
 dependencies = [
  "mini-llm-autograd",
  "mini-llm-backend",
+ "mini-llm-candle",
  "mini-llm-data",
  "mini-llm-model",
  "mini-llm-nn",

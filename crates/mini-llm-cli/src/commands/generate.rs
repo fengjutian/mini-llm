@@ -11,6 +11,10 @@ const DEFAULT_TOKENS: usize = 14;
 const DEFAULT_TEMPERATURE: f32 = 0.3;
 
 pub fn run(arguments: &[String]) {
+    if let Some(device) = super::device_arg(arguments) {
+        super::candle_generate(arguments, &device);
+        return;
+    }
     let mut positional = Vec::new();
     let mut top_k = None;
     let mut top_p = None;

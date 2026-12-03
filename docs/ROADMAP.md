@@ -8,6 +8,32 @@ _图：mini-llm 里程碑。从左到右展示本章核心概念之间的数据�
 
 _图：里程碑原本就是路边的石头：刻着到下一站的距离，提醒行人已经走了多远、还有多远。Roadmap 里的 Milestone 借用的正是这个意象——每个阶段都要有可验证的产物，而不只是日期。图片：Dave.Dunford，[Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Milestone_in_Llanystumdwy.jpg)，[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)。_
 
+## 项目范围（2026-12 修订）
+
+本仓库的代码只做两件事：**训练语言模型**与**推理/服务**。围绕这两件事的
+Tensor、Autograd、NN、模型结构、数据、checkpoint、CLI、HTTP 服务、trace
+属于范围；其余能力即使 `docs/` 中有概念文档，也不进入代码规划。
+
+明确不在范围（文档保留作背景阅读，不排期、不实现）：
+
+- Agent / 规划 / 工具调用 / 多智能体 / 分布式 Agent（`AGENT_*`、
+  `PLANNING_ENGINE`、`MULTI_AGENT_*`、`DISTRIBUTED_AGENT_ENGINE`、
+  `WORKFLOW_ENGINE`、`PROTOCOL_ENGINE`、`RUNTIME_ENGINE` 等）；
+- 记忆、知识图谱、认知架构、上下文工程、决策/约束/因果推理
+  （`MEMORY_ARCHITECTURE`、`KNOWLEDGE_ARCHITECTURE`、`COGNITIVE_ARCHITECTURE`、
+  `CONTEXT_ENGINE`、`DECISION_ENGINE`、`CONSTRAINT_ENGINE`、
+  `CAUSAL_REASONING_ENGINE` 等）；
+- 多模态、VLA、具身智能、机器人、空间智能、仿真、世界模型
+  （`MULTIMODAL_*`、`VLA_ENGINE`、`EMBODIED_*`、`ROBOTICS_ENGINE`、
+  `SPATIAL_INTELLIGENCE_ENGINE`、`SIMULATION_ENGINE`、`WORLD_MODEL_*`）；
+- 安全/可信验证、自我改进、Meta-Controller、统一运行时与系统集成
+  （`SECURITY_ENGINE`、`TRUST_VERIFICATION_ENGINE`、`SELF_IMPROVEMENT_ENGINE`、
+  `META_CONTROLLER*`、`UNIFIED_AI_RUNTIME_ENGINE`、`SYSTEM_INTEGRATION_ENGINE`）；
+- 生产级分布式训练与前沿规模模型。
+
+判断标准：一个需求如果不能用 `train` / `generate` / `serve` / checkpoint /
+评测中的任一条路径验收，就不属于本项目。
+
 ## Milestone 0 — 可运行骨架（已完成）
 
 ![路线图的七个里程碑，每一级都建立在上一级之上](assets/diagrams/roadmap-capability-stages.svg)
@@ -259,6 +285,60 @@ SFT 语料仅用于展示掩码机制。
   新增 `eval` 命令复算验证损失。
 
 测试：调度形状、裁剪上界、以及「续训一步与不中断运行逐位相同」。
+
+## Milestone 8 — CUDA 训练（开发中）
+
+目标：在 NVIDIA GPU 上跑完与 CPU **相同的** `TinyGpt` 训练流程，而不是只把
+个别 kernel 丢给 GPU。
+
+### 现状与结论
+
+- `mini-llm-backend` 的 `CandleBackend` 每次调用都把两个操作数复制到设备、
+  算完再把结果复制回 CPU。作为 CPU/Candle 数值对照没问题，但用于 CUDA 训练
+  时每个 matmul 都有 2 次 H2D + 1 次 D2H，反向再来一遍，传输会吃掉收益，
+  通常比 CPU 更慢。
+- 因此不能把 `--backend candle` 简单换成 `Device::Cuda` 就宣称支持 CUDA 训练。
+  必须让**参数、激活和梯度都驻留显存**。
+
+### 方案（2026-12 修订）：独立的 candle 训练路径
+
+最初计划把 `Tensor` 存储改成 `Cpu | Cuda`，在原算子内部分派。启动后发现两个
+阻塞点：
+
+- `Tensor::data() -> &[f32]` 被约 275 处调用（优化器、checkpoint、CLI 都会直接
+  读写缓冲区），改成设备驻留会连带改完所有这些调用点；
+- autograd 的 ReLU / Tanh / Sigmoid / CrossEntropy 反向使用了 `map(closure)`
+  和手写循环，任意 Rust 闭包无法下发到 GPU，等于重写整个反向层。
+
+因此改为新增 feature-gated 的 `mini-llm-candle`：用 candle 重新表达同一个
+`TinyGpt` 前向，反向交给 candle 的 autograd。它与 CPU 路径共享 tokenizer、
+数据、CLI 和 native checkpoint（保存前把权重写回 CPU 模型），并用 parity 测试
+约束两份实现。CPU 教学实现保持原样。
+
+支持范围：RMSNorm / LayerNorm、RoPE / learned positions、SwiGLU / ReLU、
+MHA / GQA、`dropout == 0`。MoE、LoRA、dropout 暂不支持，会返回明确错误。
+
+### 分阶段
+
+- [x] M8.1 candle CPU 设备冒烟：`mini-llm-candle` 编译并跑通 forward；CUDA Toolkit 尚未安装，`Device::Cuda` 待实机验证。
+- [x] M8.2 前向算子：embedding、线性层、LayerNorm/RMSNorm、RoPE、causal softmax、GQA 扩展、SwiGLU/ReLU。
+- [x] M8.3 反向传播：使用 candle autograd，梯度与 CPU 实现逐参数对照（最大误差约 3e-6）。
+- [x] M8.4 训练：自实现 AdamW（便于导出 moments）+ warmup/cosine；native checkpoint 双向转换，并写入 `step` / `rng_state` / Adam 一阶二阶矩；CPU `train --resume` 与 `--device candle --resume` 都可续训对方产出的 checkpoint。
+- [x] M8.5 CLI：`train --device candle|cuda`、`generate --device candle|cuda`；未开 feature 时给出构建提示。
+- [x] M8.6 生成与梯度 parity：greedy 生成、逐参数梯度、checkpoint 状态往返均有测试。
+- [ ] M8.7 CUDA 实机验收：安装 CUDA Toolkit 12.x 后跑 `--features cuda --device cuda`，记录 loss 曲线、steps/s 与 checkpoint 往返。步骤见 [CUDA_TRAINING.md](CUDA_TRAINING.md)。
+
+本机参考（Windows，`hidden 128 / 3 layers / 8 heads / 4 kv heads / block 128 /
+batch 8`，753k 参数，字符级）：candle CPU 设备约 0.8 s/step，教学 CPU 路径约
+3.7 s/step（含进程启动，仅作量级参考）。CUDA 的数字要等 M8.7。
+
+### 风险
+
+- 本机 GPU 为 RTX 500 Ada Laptop（4 GB 显存，sm_89）：小模型够用，但 batch
+  和上下文不能无限加。
+- 当前没有 GPU CI，CUDA parity 只能本地或自托管执行；默认 CI 仍只跑 CPU。
+- 小于 1M 参数的模型在 GPU 上可能受 kernel launch 和边界传输限制，加速比
+  有限；M8.7 先测基线，再决定是否继续优化。
 
 ## Definition of Done
 
