@@ -29,7 +29,7 @@ This repository is a working learning stack, not a production framework:
 - CLI demos: hand-checked gradients, linear regression, XOR, a 2D classifier, MoE routing, and Tiny GPT training plus text generation
 - `mini-llm-server`: axum/tokio HTTP front end with a worker pool, SSE streaming, metrics, optional API key / rate limit / timeout, and rolling hot reload
 - Astro site in `web/`: twelve interactive concept lessons plus the repository docs
-- Product requirements, architecture, roadmap, server, and engine design documents in `docs/`
+- Product requirements, architecture, roadmap, server, and engine design documents in `docs/`, plus a corpus and data-preparation guide in [docs/CORPUS_GUIDE.md](docs/CORPUS_GUIDE.md)
 
 The tensor implementation is deliberately simple: `f32` plus an `Arc`-backed
 `Vec<f32>`, scalar loops, with large matrix products split across cores. It is an

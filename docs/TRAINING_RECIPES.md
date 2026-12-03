@@ -4,6 +4,10 @@ This page collects the concrete training recipes used for the demos, the measure
 numbers behind them, and what has repeatedly failed. It complements the README,
 which keeps only the short version.
 
+Where the training text comes from — corpus size limits, dataset catalogues for
+English and Chinese, and the scripts that turn them into `--corpus` input — is
+covered in [CORPUS_GUIDE.md](CORPUS_GUIDE.md).
+
 ## Story-writing recipe that works
 
 Full TinyStories validation split (22 MB), byte-level BPE, block 128, batch 8:
