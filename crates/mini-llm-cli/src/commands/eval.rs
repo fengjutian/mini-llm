@@ -14,6 +14,10 @@ const VALIDATION_FRACTION: f32 = 0.1;
 const EVAL_BATCHES: usize = 20;
 
 pub fn run(arguments: &[String]) {
+    if let Some(device) = super::device_arg(arguments) {
+        super::candle_eval(arguments, &device);
+        return;
+    }
     let batches = arguments
         .first()
         .and_then(|value| value.parse::<usize>().ok())

@@ -87,6 +87,19 @@ pub fn save_native_with_state(
         .map_err(|error| CandleError::new(format!("cannot save checkpoint: {error}")))
 }
 
+/// Like [`save_native_with_state`], with f16 parameter storage.
+pub fn save_native_with_state_f16(
+    path: impl AsRef<Path>,
+    candle: &CandleGpt,
+    template: TinyGpt,
+    tokenizer: &Tokenizer,
+    state: &TrainingState,
+) -> Result<()> {
+    let model = candle.to_tinygpt(template)?;
+    mini_llm_train::save_training_checkpoint_f16(path, &model, tokenizer, state)
+        .map_err(|error| CandleError::new(format!("cannot save checkpoint: {error}")))
+}
+
 /// Builds the CPU template that matches `candle`'s config.
 pub fn cpu_template(candle: &CandleGpt, seed: u64) -> Result<TinyGpt> {
     let mut rng = Rng::new(seed);

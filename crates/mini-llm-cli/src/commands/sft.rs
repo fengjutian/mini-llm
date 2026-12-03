@@ -10,17 +10,21 @@ use mini_llm_train::{save_training_checkpoint, EarlyStopping, LrSchedule, TrainC
 
 use super::{parse_accumulation, parse_early_stop, SFT_CHECKPOINT_PATH};
 
-const REPEATS: usize = 6;
-const BLOCK_SIZE: usize = 32;
-const BATCH_SIZE: usize = 2;
-const EVAL_EVERY: usize = 50;
-const GRAD_CLIP: f32 = 1.0;
-const DROPOUT: f32 = 0.05;
+pub(crate) const REPEATS: usize = 6;
+pub(crate) const BLOCK_SIZE: usize = 32;
+pub(crate) const BATCH_SIZE: usize = 2;
+pub(crate) const EVAL_EVERY: usize = 50;
+pub(crate) const GRAD_CLIP: f32 = 1.0;
+pub(crate) const DROPOUT: f32 = 0.05;
 
 /// One prompt/response training pair.
-type InstructionData = (String, String);
+pub(crate) type InstructionData = (String, String);
 
 pub fn run(arguments: &[String]) {
+    if let Some(device) = super::device_arg(arguments) {
+        super::candle_sft(arguments, &device);
+        return;
+    }
     let steps = arguments
         .first()
         .and_then(|value| value.parse().ok())
@@ -184,7 +188,7 @@ pub fn run(arguments: &[String]) {
 }
 
 /// Loads instruction pairs from `--jsonl PATH`, or the built-in dialogue.
-fn load_pairs(arguments: &[String]) -> (Vec<InstructionData>, String) {
+pub(crate) fn load_pairs(arguments: &[String]) -> (Vec<InstructionData>, String) {
     let path = arguments
         .iter()
         .position(|argument| argument == "--jsonl")
@@ -230,7 +234,7 @@ fn load_pairs(arguments: &[String]) -> (Vec<InstructionData>, String) {
 
 /// Builds one masked token stream, repeating the pairs until there is enough
 /// data to fill a few context windows.
-fn build_supervised_data(
+pub(crate) fn build_supervised_data(
     tokenizer: &Tokenizer,
     pairs: &[(String, String)],
 ) -> (Vec<usize>, Vec<f32>, usize) {
@@ -254,7 +258,9 @@ fn build_supervised_data(
 }
 
 /// Holds out about 10% of the pairs (at least one when possible).
-fn split_pairs(pairs: &[(String, String)]) -> (Vec<InstructionData>, Vec<InstructionData>) {
+pub(crate) fn split_pairs(
+    pairs: &[(String, String)],
+) -> (Vec<InstructionData>, Vec<InstructionData>) {
     if pairs.len() < 4 {
         return (pairs.to_vec(), Vec::new());
     }
@@ -264,7 +270,7 @@ fn split_pairs(pairs: &[(String, String)]) -> (Vec<InstructionData>, Vec<Instruc
 }
 
 /// Builds a one-pass validation stream, or `None` when it is too short.
-fn build_validation_dataset(
+pub(crate) fn build_validation_dataset(
     tokenizer: &Tokenizer,
     pairs: &[(String, String)],
 ) -> Option<SftDataset> {

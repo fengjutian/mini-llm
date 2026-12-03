@@ -929,6 +929,18 @@ pub fn sample_next(
     sample_from_last(last, sampling, rng)
 }
 
+/// Samples one token from a single row of next-token logits.
+///
+/// Shared with accelerated implementations (`mini-llm-candle`) so sampling
+/// behaviour stays identical across backends.
+pub fn sample_from_logits(
+    last: &[f32],
+    sampling: Sampling,
+    rng: &mut Rng,
+) -> Result<usize, ModelError> {
+    sample_from_last(last, sampling, rng)
+}
+
 /// Samples one token from a row of next-token logits.
 fn sample_from_last(last: &[f32], sampling: Sampling, rng: &mut Rng) -> Result<usize, ModelError> {
     if sampling.temperature <= 0.0 {

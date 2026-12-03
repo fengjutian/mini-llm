@@ -45,6 +45,31 @@ pub(crate) fn candle_generate(arguments: &[String], device: &str) {
     candle::generate(arguments, device);
 }
 
+#[cfg(feature = "candle")]
+pub(crate) fn candle_eval(arguments: &[String], device: &str) {
+    candle::eval(arguments, device);
+}
+
+#[cfg(feature = "candle")]
+pub(crate) fn candle_sft(arguments: &[String], device: &str) {
+    candle::sft(arguments, device);
+}
+
+#[cfg(feature = "candle")]
+pub(crate) fn candle_lora_train(arguments: &[String], device: &str) {
+    candle::lora_train(arguments, device);
+}
+
+#[cfg(feature = "candle")]
+pub(crate) fn candle_dpo(arguments: &[String], device: &str) {
+    candle::dpo(arguments, device);
+}
+
+#[cfg(feature = "candle")]
+pub(crate) fn candle_grpo(arguments: &[String], device: &str) {
+    candle::grpo(arguments, device);
+}
+
 #[cfg(not(feature = "candle"))]
 pub(crate) fn candle_train(_arguments: &[String], _device: &str) {
     eprintln!("error: `--device candle|cuda` requires the candle feature:");
@@ -55,6 +80,31 @@ pub(crate) fn candle_train(_arguments: &[String], _device: &str) {
 
 #[cfg(not(feature = "candle"))]
 pub(crate) fn candle_generate(_arguments: &[String], _device: &str) {
+    candle_train(_arguments, _device);
+}
+
+#[cfg(not(feature = "candle"))]
+pub(crate) fn candle_eval(_arguments: &[String], _device: &str) {
+    candle_train(_arguments, _device);
+}
+
+#[cfg(not(feature = "candle"))]
+pub(crate) fn candle_sft(_arguments: &[String], _device: &str) {
+    candle_train(_arguments, _device);
+}
+
+#[cfg(not(feature = "candle"))]
+pub(crate) fn candle_lora_train(_arguments: &[String], _device: &str) {
+    candle_train(_arguments, _device);
+}
+
+#[cfg(not(feature = "candle"))]
+pub(crate) fn candle_dpo(_arguments: &[String], _device: &str) {
+    candle_train(_arguments, _device);
+}
+
+#[cfg(not(feature = "candle"))]
+pub(crate) fn candle_grpo(_arguments: &[String], _device: &str) {
     candle_train(_arguments, _device);
 }
 

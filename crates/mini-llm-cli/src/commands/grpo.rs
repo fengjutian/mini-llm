@@ -10,7 +10,11 @@ const ARMS: usize = 5;
 const TARGET_ARM: usize = 2;
 const STEPS: usize = 200;
 
-pub fn run() {
+pub fn run(arguments: &[String]) {
+    if let Some(device) = super::device_arg(arguments) {
+        super::candle_grpo(arguments, &device);
+        return;
+    }
     let mut rng = Rng::new(31);
     let policy = Linear::new(1, ARMS, &mut rng).expect("policy");
     let input = TensorValue::constant(vec![1.0; GROUP], vec![GROUP, 1]).expect("input");

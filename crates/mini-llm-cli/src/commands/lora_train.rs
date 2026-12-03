@@ -11,6 +11,10 @@ use mini_llm_train::{save_lora_adapters, save_lora_adapters_f16, TrainConfig, Tr
 use super::{checkpoint_path, corpus_text};
 
 pub fn run(arguments: &[String]) {
+    if let Some(device) = super::device_arg(arguments) {
+        super::candle_lora_train(arguments, &device);
+        return;
+    }
     let steps = arguments
         .first()
         .and_then(|value| value.parse().ok())

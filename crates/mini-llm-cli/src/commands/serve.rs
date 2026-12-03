@@ -36,6 +36,19 @@ struct GenerateRequest {
 }
 
 pub fn run(arguments: &[String]) {
+    if let Some(device) = super::device_arg(arguments) {
+        #[cfg(feature = "candle")]
+        {
+            return candle_serve(arguments, &device);
+        }
+        #[cfg(not(feature = "candle"))]
+        {
+            let _ = device;
+            eprintln!("error: `--device candle|cuda` requires the candle feature:");
+            eprintln!("  cargo run -p mini-llm-cli --features candle -- serve --device candle");
+            std::process::exit(2);
+        }
+    }
     let address = super::value(arguments, "--addr").unwrap_or_else(|| "127.0.0.1:8080".into());
     let checkpoint = checkpoint_path(arguments);
 
@@ -217,6 +230,145 @@ fn stream_generate(
     let _ = stream.write_all(b"data: [DONE]\n\n");
     let _ = stream.flush();
 }
+#[cfg(feature = "candle")]
+fn candle_serve(arguments: &[String], device_name: &str) {
+    use mini_llm_candle::{device_from_name, load_native};
+
+    let address = super::value(arguments, "--addr").unwrap_or_else(|| "127.0.0.1:8080".into());
+    let checkpoint = checkpoint_path(arguments);
+    let device = match device_from_name(device_name) {
+        Ok(device) => device,
+        Err(error) => {
+            eprintln!("error: {error}");
+            std::process::exit(2);
+        }
+    };
+    let (model, tokenizer) = match load_native(&checkpoint, &device) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            eprintln!("cannot load {checkpoint}: {error}");
+            std::process::exit(1);
+        }
+    };
+    let listener = match TcpListener::bind(&address) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("cannot bind {address}: {error}");
+            std::process::exit(1);
+        }
+    };
+    println!(
+        "serving on http://{address} (checkpoint {checkpoint}, device {:?})",
+        model.device()
+    );
+    println!("routes: GET /health, POST /generate (one connection at a time)");
+
+    let mut rng = Rng::new(2024);
+    for stream in listener.incoming() {
+        match stream {
+            Ok(stream) => candle_handle(stream, &model, &tokenizer, &mut rng),
+            Err(error) => eprintln!("connection error: {error}"),
+        }
+    }
+}
+
+#[cfg(feature = "candle")]
+fn candle_handle(
+    mut stream: TcpStream,
+    model: &mini_llm_candle::CandleGpt,
+    tokenizer: &Tokenizer,
+    rng: &mut Rng,
+) {
+    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+    let (method, path, body) = match read_request(&mut stream) {
+        Ok(request) => request,
+        Err(()) => {
+            respond(&mut stream, 400, &error_json("malformed request"));
+            return;
+        }
+    };
+
+    match (method.as_str(), path.as_str()) {
+        ("GET", "/health") => respond(&mut stream, 200, "{\"status\":\"ok\"}"),
+        ("GET", "/") => respond_text(
+            &mut stream,
+            "mini-llm serve (candle)\n\nGET /health\nPOST /generate {\"prompt\":\"...\"}\n",
+        ),
+        ("POST", "/generate") => {
+            let request = match parse_generate(&body) {
+                Ok(request) => request,
+                Err(message) => {
+                    respond(&mut stream, 400, &error_json(&message));
+                    return;
+                }
+            };
+            let sampling = Sampling {
+                temperature: request.temperature,
+                top_k: request.top_k,
+                top_p: request.top_p,
+                repetition_penalty: 1.0,
+            };
+            let prompt = match tokenizer.encode(&request.prompt) {
+                Ok(tokens) if !tokens.is_empty() => tokens,
+                Ok(_) => vec![0],
+                Err(error) => {
+                    respond(&mut stream, 400, &error_json(&error.to_string()));
+                    return;
+                }
+            };
+            let prompt_len = prompt.len();
+            let generated = match model.generate_batch_cached(
+                std::slice::from_ref(&prompt),
+                request.tokens,
+                sampling,
+                rng,
+                &[],
+            ) {
+                Ok(mut batches) => batches.pop().unwrap_or_else(|| prompt.clone()),
+                Err(error) => {
+                    respond(&mut stream, 500, &error_json(&error.to_string()));
+                    return;
+                }
+            };
+
+            if request.stream {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+                );
+                let start = prompt_len.min(generated.len());
+                let generated_tail = &generated[start..];
+                let mut emitted = 0usize;
+                let mut prefix = Vec::new();
+                for token in generated_tail {
+                    prefix.push(*token);
+                    let text = tokenizer.decode(&prefix).unwrap_or_default();
+                    let chunk: String = text.chars().skip(emitted).collect();
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    emitted = text.chars().count();
+                    let frame = format!("data: {{\"token\":\"{}\"}}\n\n", escape_json(&chunk));
+                    if stream.write_all(frame.as_bytes()).is_err() {
+                        return;
+                    }
+                    let _ = stream.flush();
+                }
+                let _ = stream.write_all(b"data: [DONE]\n\n");
+                let _ = stream.flush();
+                return;
+            }
+
+            let text = tokenizer.decode(&generated).unwrap_or_default();
+            respond(
+                &mut stream,
+                200,
+                &format!("{{\"text\":\"{}\"}}", escape_json(&text)),
+            );
+        }
+        _ => respond(&mut stream, 404, &error_json("not found")),
+    }
+}
+
 fn read_request(stream: &mut TcpStream) -> Result<(String, String, String), ()> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 2048];

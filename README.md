@@ -642,10 +642,15 @@ cargo run -p mini-llm-cli --features cuda -- train 200 --device cuda
 ```
 
 Supported: RMSNorm or LayerNorm, RoPE or learned positions, SwiGLU or ReLU,
-MHA or GQA, AdamW with warmup+cosine and global gradient-norm clipping (1.0,
-matching the CPU default). Not yet: MoE, LoRA, dropout, KV-cached generation (the
-candle generator recomputes the window), early stopping and gradient
-accumulation. Checkpoints use the same `.bin` format: the candle path
+MHA or GQA, residual dropout, AdamW with warmup+cosine and global gradient-norm
+clipping (1.0, matching the CPU default), f32/f16 checkpoints, KV-cached
+generation with top-k/top-p/repetition penalty/stop/chat and batch prompts,
+`eval --device`, early stopping, gradient accumulation, SFT with loss masking
+(`sft --device candle`), MoE (`--experts N`, dense-equivalent top-k), and LoRA
+(`lora-train --device candle`: Q/V + FFN adapters, merged into a native
+checkpoint), `serve --device candle|cuda` for the blocking CLI server, and real
+DPO/GRPO over `TinyGpt` (`dpo`/`grpo --device candle`) instead of the CPU
+single-layer toy policies. Checkpoints use the same `.bin` format: the candle path
 writes trained weights back through the CPU model before saving, and also writes
 the Adam moments, step and RNG state. `train --resume` therefore works in both
 directions — CPU continues a candle run, and `--device candle --resume` continues

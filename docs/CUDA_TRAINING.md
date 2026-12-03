@@ -78,8 +78,12 @@ checkpoint saved to checkpoints/cuda-smoke.bin (with optimizer state)
 ## 5. 当前支持范围
 
 支持：RMSNorm / LayerNorm、RoPE / learned positions、SwiGLU / ReLU、
-MHA / GQA、AdamW + warmup/cosine + 全局梯度裁剪、双向 checkpoint 续训、
-贪婪/温度采样生成。
+MHA / GQA、residual dropout、AdamW + warmup/cosine + 全局梯度裁剪、
+early stopping、梯度累积、f32/f16 checkpoint、双向续训、KV-cached 生成、
+top-k/top-p/repetition penalty/stop/chat、batch prompts、`eval --device`、
+SFT（loss mask）、MoE（`--experts N`）、LoRA（`lora-train --device candle`，
+训练后合并）、DPO/GRPO（真实 TinyGpt）、`serve --device candle|cuda`（CLI
+server）、safetensors 导出（复用 CPU 命令）。
 
-暂不支持（会返回明确错误）：MoE、LoRA、dropout、KV-cached 生成、
-early stopping、梯度累积。
+暂不支持：异步 `mini-llm-server` 的 GPU 后端；candle DPO/GRPO 的数据仍是
+内置/合成的小样本，不是完整偏好数据集。

@@ -9,7 +9,11 @@ const REJECTED: usize = 1;
 const BETA: f32 = 0.5;
 const STEPS: usize = 300;
 
-pub fn run() {
+pub fn run(arguments: &[String]) {
+    if let Some(device) = super::device_arg(arguments) {
+        super::candle_dpo(arguments, &device);
+        return;
+    }
     let mut rng = Rng::new(77);
     let policy = Linear::new(1, 3, &mut rng).expect("policy");
     let input = TensorValue::constant(vec![1.0], vec![1, 1]).expect("input");

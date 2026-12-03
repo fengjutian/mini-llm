@@ -340,6 +340,26 @@ batch 8`，753k 参数，字符级）：candle CPU 设备约 0.8 s/step，教学
 - 小于 1M 参数的模型在 GPU 上可能受 kernel launch 和边界传输限制，加速比
   有限；M8.7 先测基线，再决定是否继续优化。
 
+## Milestone 9 — Candle 功能对齐（进行中）
+
+目标：让 `--device candle|cuda` 与 CPU 路径功能对齐，而不只是能跑预训练。
+
+- [x] KV-cached 增量解码（`forward_step` + `CandleCache`，prefill 与整窗 forward 对齐）
+- [x] 采样参数：temperature / top-k / top-p / repetition penalty
+- [x] stop 序列与 `--chat` 模板
+- [x] batch prompts（同长度，共用一次前向）
+- [x] `eval --device candle|cuda`
+- [x] residual dropout（训练开启、评测/生成关闭）
+- [x] f16 checkpoint（`--f16`）
+- [x] early stopping（`--early-stop N`，每 50 步验证并保留最佳 checkpoint）
+- [x] 梯度累积（`--accum N`，与 CPU 一样先求和再除 N、再裁剪）
+- [x] MoE 前向与训练（dense-equivalent top-k，与 CPU `forward_dense` 对齐）
+- [x] SFT（带 loss mask 的加权交叉熵，`sft --device candle`，复用同一套 instruction 数据）
+- [x] LoRA（Q/V + FFN 适配器；`lora-train --device candle` 训练后合并回 native checkpoint）
+- [x] DPO / GRPO（candle 版跑真实 `TinyGpt`：preference log-prob / 组内采样 + reward，而非 CPU 的单层玩具）
+- [x] safetensors 导出：candle 写出的就是 native checkpoint，现有 `export-safetensors` 直接可用
+- [x] `serve --device candle|cuda`（CLI 的阻塞式 HTTP server；异步 `mini-llm-server` 仍只跑 CPU）
+
 ## Definition of Done
 
 每个 milestone 至少需要：
